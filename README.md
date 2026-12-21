@@ -103,37 +103,60 @@ Docker-образ содержит `HEALTHCHECK`, использующий endpo
 
 ## Docker Compose
 
-Docker Compose используется для демонстрации работы приложения через Nginx и HAProxy.
+Nginx OSS и HAProxy независимо балансируют HTTP между тремя контейнерами
+Flask/Gunicorn. У каждого backend два worker. Все контейнеры приложения
+подключены только к внутренней сети backend. На хост опубликованы два
+loopback-порта прокси. Для запуска нужен современный Docker Compose с
+поддержкой start_interval и --wait (проверено на 5.8.1).
 
 ```text
-              +--> Nginx  :8088 --+
-Client -------|                    +--> Flask / Gunicorn :8080
-              +--> HAProxy :8090 --+
+127.0.0.1:8088 → Nginx   ─┐                ┌─ app-1:8080
+                          ├─ Docker DNS ───┼─ app-2:8080
+127.0.0.1:8090 → HAProxy ─┘   app:8080     └─ app-3:8080
 ```
 
-Запуск:
+Перед запуском убедитесь, что порты свободны. Для другого проекта задайте
+уникальное имя и пару свободных портов через NGINX_PORT и HAPROXY_PORT.
 
 ```bash
-docker compose up -d --build
+export COMPOSE_PROJECT_NAME=devops-demo
+docker compose config -q
+docker compose up -d --build --wait
+docker compose ps
+curl -fsS http://127.0.0.1:8088/
+curl -fsS http://127.0.0.1:8090/
 ```
 
-Проверка через Nginx:
+Масштабирование без перезапуска прокси (от 1 до 16 реплик в этом профиле).
+При обычном запуске без --scale Compose возвращает конфигурацию к трём репликам.
 
 ```bash
-curl http://127.0.0.1:8088/
+docker compose up -d --no-build --pull never --scale app=5 --wait app
+docker compose up -d --no-build --pull never --scale app=3 --wait app
 ```
 
-Проверка через HAProxy:
+HAProxy Stats слушает только 127.0.0.1:8404 **внутри контейнера HAProxy**.
+Порт не публикуется. Секрет не требуется. Просмотр доступен оператору с
+правами Docker exec. Запрос к /stats на порту приложения не открывает статистику.
 
 ```bash
-curl http://127.0.0.1:8090/
+docker compose exec -T haproxy wget -qO- 'http://127.0.0.1:8404/stats;csv'
+docker compose logs --tail 20 nginx haproxy
+docker compose down --timeout 30
 ```
 
-HAProxy Stats:
+Проверка с отдельным случайным project name и динамическими локальными
+портами запускает собственный стек и удаляет его контейнеры и сети в конце.
+Она выполняет реальные остановки и пересоздание только своего backend.
 
-```text
-http://127.0.0.1:8404/stats
+```bash
+python3 -u scripts/compose_audit.py
 ```
+
+Подробности — [сценарии и результаты этапа 2](docs/audit/stage-2.md).
+Здоровье самих прокси проверяют /nginx-health и /haproxy-health.
+Для доступности приложения проверяйте /ready или / через каждый вход.
+Оба прокси и все реплики работают на одном Docker-хосте.
 
 ## Kubernetes
 
