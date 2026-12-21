@@ -1,53 +1,97 @@
-from flask import Flask, jsonify, Response
 import os
 import socket
 import time
 
-app = Flask(__name__)
+from flask import Flask, Response, g, jsonify, request
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+    multiprocess,
+)
 
-START_TIME = time.time()
-REQUEST_COUNT = 0
+app = Flask(__name__, static_folder=None)
+STARTED = float(os.environ.get("APP_MASTER_STARTED", time.monotonic()))
+MULTIPROCESS = bool(os.environ.get("PROMETHEUS_MULTIPROC_DIR"))
+registry = CollectorRegistry()
+requests = Counter(
+    "app_requests_total",
+    "User HTTP requests by method, route and status class.",
+    ("method", "route", "status_class"),
+    registry=registry,
+)
+latency = Histogram(
+    "app_request_duration_seconds",
+    "User request duration until Flask produces a response.",
+    ("method", "route"),
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
+    registry=registry,
+)
+# Expose a real zero before the first user request.
+requests.labels("GET", "/", "2xx")
+latency.labels("GET", "/")
+uptime = Gauge(
+    "app_uptime_seconds",
+    "Seconds since application master startup.",
+    multiprocess_mode="livemostrecent",
+    registry=registry,
+)
+
+
+@app.before_request
+def start_timer():
+    if request.path not in {"/health", "/ready", "/metrics"}:
+        g.started = time.perf_counter()
+
+
+@app.after_request
+def observe(response):
+    if "started" in g:
+        elapsed = time.perf_counter() - g.started
+        method = request.method
+        if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}:
+            method = "OTHER"
+        # A failed route match (including 405) must never expose the raw path.
+        route = request.url_rule.rule if request.url_rule else "unmatched"
+        status = f"{response.status_code // 100}xx"
+        requests.labels(method, route, status).inc()
+        latency.labels(method, route).observe(elapsed)
+    return response
 
 
 @app.get("/")
 def index():
-    global REQUEST_COUNT
-    REQUEST_COUNT += 1
-
     return jsonify(
         service="devops-k8s-lab",
         hostname=socket.gethostname(),
         environment=os.getenv("APP_ENV", "development"),
-        message=os.getenv(
-            "APP_MESSAGE",
-            "Hello from DevOps Kubernetes Lab!"
-        )
+        message=os.getenv("APP_MESSAGE", "Hello from DevOps Kubernetes Lab!"),
     )
 
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok"), 200
+    return jsonify(status="ok")
 
 
 @app.get("/ready")
 def ready():
-    return jsonify(status="ready"), 200
+    return jsonify(status="ready")
 
 
 @app.get("/metrics")
 def metrics():
-    uptime = int(time.time() - START_TIME)
-
-    body = f"""# HELP app_requests_total Total requests to /
-# TYPE app_requests_total counter
-app_requests_total {REQUEST_COUNT}
-# HELP app_uptime_seconds Application uptime in seconds
-# TYPE app_uptime_seconds gauge
-app_uptime_seconds {uptime}
-"""
-
-    return Response(body, mimetype="text/plain")
+    uptime.set(time.monotonic() - STARTED)
+    if MULTIPROCESS:
+        # A fresh registry prevents double-counting the worker serving this scrape.
+        output = CollectorRegistry()
+        multiprocess.MultiProcessCollector(output)
+    else:
+        output = registry
+    return Response(generate_latest(output), content_type=CONTENT_TYPE_LATEST)
 
 
 if __name__ == "__main__":
