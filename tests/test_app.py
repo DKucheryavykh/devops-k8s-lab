@@ -87,3 +87,15 @@ def test_server_error(client, monkeypatch):
     assert client.get("/").status_code == 500
     assert total(client) == before + 1
     assert any(s.labels.get("status_class") == "5xx" for s in samples(client))
+
+
+def test_readiness_withdrawal(client, monkeypatch, tmp_path):
+    marker = tmp_path / "unready"
+    monkeypatch.setenv("APP_READINESS_FILE", str(marker))
+    assert client.get("/ready").status_code == 200
+    marker.touch()
+    assert client.get("/ready").status_code == 500
+    assert client.get("/health").status_code == 200
+    assert client.get("/").status_code == 200
+    marker.unlink()
+    assert client.get("/ready").status_code == 200

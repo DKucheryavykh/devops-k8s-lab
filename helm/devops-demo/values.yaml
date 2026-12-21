@@ -1,41 +1,32 @@
 replicaCount: 3
-
 image:
-  repository: ghcr.io/dkucheryavykh/devops-k8s-lab
-  tag: latest
-  pullPolicy: Always
-
-service:
-  type: ClusterIP
-  port: 80
-  targetPort: 8080
-
-ingress:
-  enabled: true
-  className: nginx
-  host: devops-lab.local
-  path: /
-  pathType: Prefix
+  repository: devops-lab-v2-app
+  tag: "2.0.0-local"
+  pullPolicy: Never
 
 config:
   appEnv: kubernetes
   appMessage: Running from Helm
 
+gateway:
+  enabled: true
+  host: app.lab.test
+  name: public
+  namespace: lab-edge
+
 resources:
   requests:
-    cpu: 50m
-    memory: 64Mi
+    cpu: 100m
+    memory: 96Mi
   limits:
-    cpu: 250m
-    memory: 128Mi
+    cpu: 500m
+    memory: 192Mi
 
-probes:
-  readiness:
-    path: /ready
-    initialDelaySeconds: 3
-    periodSeconds: 5
+autoscaling:
+  enabled: true
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 65
+  scaleDownSeconds: 60
 
-  liveness:
-    path: /health
-    initialDelaySeconds: 5
-    periodSeconds: 10
+monitoring:
+  namespace: monitoring

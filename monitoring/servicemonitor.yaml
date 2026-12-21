@@ -8,7 +8,7 @@ metadata:
 spec:
   namespaceSelector:
     matchNames:
-      - devops-helm
+      - devops-v2
 
   selector:
     matchLabels:

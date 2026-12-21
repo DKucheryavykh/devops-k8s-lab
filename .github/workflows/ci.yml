@@ -51,8 +51,8 @@ jobs:
       - name: Render Helm templates
         run: |
           helm template devops-demo helm/devops-demo \
-            --namespace devops-helm \
-            --set ingress.host=helm.devops-lab.local \
+            --namespace devops-v2 \
+            --set gateway.host=app.lab.test \
             > /tmp/rendered.yaml
 
       - name: Set up Docker Buildx

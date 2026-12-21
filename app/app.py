@@ -79,6 +79,9 @@ def health():
 
 @app.get("/ready")
 def ready():
+    # A local operator can withdraw this Pod without breaking liveness.
+    if os.getenv("APP_READINESS_FILE") and os.path.exists(os.environ["APP_READINESS_FILE"]):
+        return jsonify(status="draining"), 500
     return jsonify(status="ready")
 
 
