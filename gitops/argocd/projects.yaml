@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: default, namespace: argocd}
+spec:
+  sourceRepos: []
+  destinations: []
+  clusterResourceWhitelist: []
+  namespaceResourceBlacklist:
+    - {group: '*', kind: '*'}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: devops-lab, namespace: argocd}
+spec:
+  description: Allow only the lab chart resource types in devops-v2
+  sourceRepos:
+    - https://github.com/DKucheryavykh/devops-k8s-lab.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: devops-v2}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: '', kind: ConfigMap}
+    - {group: '', kind: Service}
+    - {group: apps, kind: Deployment}
+    - {group: autoscaling, kind: HorizontalPodAutoscaler}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: policy, kind: PodDisruptionBudget}
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute}
