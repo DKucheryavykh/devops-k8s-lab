@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Remove the unused ApplicationSet controller and its RBAC from this pinned chart."""
+import re
+import sys
+
+for doc in re.split(r"(?m)^---[ \t]*$", sys.stdin.read()):
+    if not doc.strip():
+        continue
+    if re.search(r"(?m)^# Source: argo-cd/templates/argocd-applicationset/", doc):
+        continue
+    if re.search(r"(?m)^kind: (ClusterRole|ClusterRoleBinding|Application|ApplicationSet|Ingress|HTTPRoute)$", doc):
+        sys.exit("Unexpected resource in foundation chart")
+    print("---")
+    print(doc.strip())

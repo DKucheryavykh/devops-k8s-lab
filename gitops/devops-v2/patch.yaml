@@ -1,0 +1,40 @@
+# Apply only after the read-only comparison and explicit migration approval.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: devops-demo-adopt, namespace: devops-v2}
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [devops-demo]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [devops-demo-config]
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [devops-demo]
+    verbs: [patch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    resourceNames: [devops-demo]
+    verbs: [patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [devops-demo-deny, devops-demo-http]
+    verbs: [patch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    resourceNames: [devops-demo]
+    verbs: [patch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    resourceNames: [devops-demo]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: devops-demo-adopt, namespace: devops-v2}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: devops-demo-adopt}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}

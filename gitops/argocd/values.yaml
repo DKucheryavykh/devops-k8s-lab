@@ -1,0 +1,65 @@
+# Chart argo-cd 10.20.12. Foundation has no workload-management bindings.
+createClusterRoles: false
+crds:
+  install: true
+  keep: true
+global:
+  image:
+    tag: v3.6.6@sha256:f9e5538c04b2939ba54b4b880af4eeefd5cd8a87b4c64c8eb7bafb2e7fa057dc
+    imagePullPolicy: IfNotPresent
+  networkPolicy:
+    create: false
+  nodeSelector:
+    lab.dev/worker: "true"
+configs:
+  cm:
+    exec.enabled: false
+    users.anonymous.enabled: false
+    cluster.inClusterEnabled: false
+    application.resourceTrackingMethod: annotation
+  params:
+    server.insecure: false
+    controller.status.processors: "2"
+    controller.operation.processors: "1"
+    reposerver.parallelism.limit: "2"
+  rbac:
+    policy.default: role:none
+    policy.csv: |
+      p, role:lab-reader, projects, get, devops-lab, allow
+      p, role:lab-reader, applications, get, devops-lab/*, allow
+    policy.matchMode: glob
+dex:
+  enabled: false
+applicationSet:
+  replicas: 0
+notifications:
+  enabled: false
+commitServer:
+  enabled: false
+controller:
+  resources:
+    requests: {cpu: 100m, memory: 192Mi}
+    limits: {cpu: 750m, memory: 640Mi}
+server:
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: false
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+repoServer:
+  resources:
+    requests: {cpu: 75m, memory: 128Mi}
+    limits: {cpu: 750m, memory: 512Mi}
+redisSecretInit:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 192Mi}
+redis:
+  image:
+    repository: ecr-public.aws.com/docker/library/redis
+    tag: 8.6.4-alpine@sha256:2cc044fc5a07c9b701f8f1255a309ae9ad7856e694ac03513bf3648c01e40763
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}
