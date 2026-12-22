@@ -52,7 +52,7 @@ jobs:
       - run: bash scripts/ci/validate.sh
       - name: Audit every Python lock
         run: PATH="$RUNNER_TEMP/audit/bin:$PATH" bash scripts/ci/audit.sh "$RUNNER_TEMP/reports/deps"
-      - uses: docker/setup-docker-action@e43656e248c0bd0647d3f5c195d116aacf6fcaf4 # v4
+      - uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
         with:
           version: v29.10.2
           daemon-config: '{"features":{"containerd-snapshotter":true}}'
