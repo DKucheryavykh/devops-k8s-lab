@@ -2,6 +2,7 @@ replicaCount: 3
 image:
   repository: devops-lab-v2-app
   tag: "2.0.0-local"
+  digest: ""
   pullPolicy: Never
 
 config:

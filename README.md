@@ -254,21 +254,82 @@ HPA поддерживает 3–6 реплик по CPU, PDB допускает
 
 ## Container Registry
 
-GitHub Actions собирает Docker-образ и публикует его в GitHub Container Registry:
+Целевой registry — `ghcr.io/dkucheryavykh/devops-k8s-lab`. Тег сборки
+содержит полный Git SHA. Workflow не публикует latest. По умолчанию
+приложение в kind остаётся на локальном образе с Never. Для внешнего
+registry Helm требует image.digest. Манифесты из GHCR на данном этапе
+автоматически не применяются.
 
-```text
-ghcr.io/dkucheryavykh/devops-k8s-lab
+### Угрозы и границы доверия
+
+- Недоверенный PR может изменить Dockerfile и выполнить код. Проверки
+  выполняются на отдельном GitHub-hosted runner с contents read без
+  registry credentials и OIDC. Используется pull_request. Для main
+  нужна защита ветки и обязательное ревью workflow, скриптов и lock-файлов.
+- При подмене исполняемых файлов проверяются SHA-256 инструментов и
+  хеши Python wheels. Actions закреплены по полным SHA. Gitleaks проверяет
+  историю доступных refs и HEAD, включая merge PR, затем рабочее дерево.
+  Диагностика находок подавлена. Для расследования используйте локально
+  `gitleaks git --redact=100 --log-opts="--all HEAD" .` и ротируйте утечки.
+- Образ linux/amd64 собирается один раз. Smoke и Trivy используют один
+  OCI-архив. Проверяются digest и размеры манифеста, конфигурации и слоёв.
+  В publish передаются архив и отдельно digest через needs. Повторной
+  сборки нет. До и после копирования regctl сверяет digest.
+- Доверие к источнику требует проверки подписи и provenance. Публикация
+  и подпись не атомарны. Если подпись не удалась, не используйте образ.
+  Для закрытых репозиториев проверьте доступность GitHub attestations
+  и допустимость публикации сведений о подписи в публичном журнале
+  Sigstore. Перед первым запуском убедитесь, что пакет GHCR доступен
+  GITHUB_TOKEN репозитория, включая чтение манифестов и создание пакета.
+
+### Политика блокировки
+
+Любая находка Gitleaks или pip-audit блокирует CI. Для Dockerfile и
+Kubernetes блокируются HIGH и CRITICAL. Для CVE Trivy блокируются все
+CRITICAL и HIGH с доступной исправленной версией. HIGH без исправления
+остаются в полном отчёте. Для локальной лаборатории они требуют ручного
+анализа применимости перед продвижением, поскольку обновить пакет пока
+нельзя. При появлении исправления проверка станет блокирующей.
+MEDIUM, LOW и UNKNOWN также сохраняются. Это политика лаборатории,
+для production нужен отдельный анализ риска. Ошибки сканеров, загрузки
+базы, возраст базы более 48 часов и отсутствие ожидаемых результатов
+прерывают проверку. Проверяйте повторно после обновления базы.
+
+### Проверка образа и выпуск
+
+После установки release-инструментов из корня проекта подставьте
+доверенные значения digest и полного commit SHA. Для закрытого пакета
+нужны права чтения. Не выводите токены в терминал.
+
+```bash
+tools=$(mktemp -d)
+bash scripts/ci/tools.sh "$tools" scripts/ci/release.lock
+export PATH="$tools:$PATH"
+image=ghcr.io/dkucheryavykh/devops-k8s-lab
+repo=DKucheryavykh/devops-k8s-lab
+: "${digest:?set expected sha256 digest}" "${sha:?set expected Git SHA}"
+bash scripts/ci/verify-image.sh "$digest"
+gh attestation verify "oci://$image@$digest" --repo "$repo" \
+  --source-digest "$sha" --source-ref refs/heads/main \
+  --signer-workflow "$repo/.github/workflows/ci.yml"
+helm template devops-demo helm/devops-demo -n devops-v2 \
+  --set-string image.repository="$image" --set-string image.digest="$digest" \
+  --set image.pullPolicy=IfNotPresent
 ```
 
-Создаются два варианта тега:
-
-```text
-latest
-<git-commit-sha>
-```
-
-Для лаборатории bootstrap собирает локальный образ из рабочего дерева.
-На этапе 3 Helm использует devops-lab-v2-app:2.0.0-local с imagePullPolicy Never. Этап 4 переопределяет тег на 2.0.0-obs.
+Cosign требует issuer `https://token.actions.githubusercontent.com`
+и identity `https://github.com/DKucheryavykh/devops-k8s-lab/.github/workflows/ci.yml@refs/heads/main`.
+Сверяйте metadata.component.hashes в sbom.cdx.json с digest манифеста.
+SBOM сохраняется в CI, отдельной подписи SBOM нет.
+Для выпуска из текущего main после успешного publish выберите Run workflow
+с версией вида v1.2.3. Job release проверит подпись и provenance, присвоит
+новый тег тому же digest и проверит его. Существующая версия отклоняется.
+Для отката выберите проверенный прежний digest. При повторе только publish
+архив выбирается по ID из успешного validate. Если архив уже истёк,
+повторите весь workflow. Для первого выпуска допустим только ответ
+404 на запрос отсутствующего манифеста. Сетевые ошибки и отказ в доступе
+останавливают публикацию. При другом digest
+того же SHA не перезаписывайте тег.
 
 ## Observability
 
@@ -391,12 +452,12 @@ preflight. Внешний timeout ограничивает и последнюю
 
 ```text
 PR → main / push → main или feature/devops-lab-v2
-  └─ validate (20 мин, contents read)
-       ├─ pip check → Ruff → pytest + branch coverage ≥ 90%
+  └─ validate (35 мин, contents read)
+       ├─ Gitleaks → pip check → Ruff → pytest + branch coverage ≥ 90%
        ├─ Compose → Helm → Kubeconform с CRD
-       ├─ Promtool → Actionlint → Buildx без публикации
+       ├─ Promtool → Actionlint → pip-audit → Buildx → smoke → Trivy → SBOM
        └─ только успешный push в main исходного репозитория
-            └─ publish (15 мин, contents read, packages write) → GHCR
+            └─ publish (15 мин) → GHCR → Cosign OIDC → provenance
 ```
 
 Запуск из корня на Linux x86_64 с CPython 3.12, Docker Compose и Buildx.
@@ -411,8 +472,24 @@ python -m pip install --require-hashes -r requirements-ci.txt
 bash scripts/ci/tools.sh "$ci_dir/tools"
 export PATH="$ci_dir/tools:$PATH"
 bash scripts/ci/validate.sh
-docker buildx build --output=type=cacheonly .
+bash scripts/ci/tools.sh "$ci_dir/tools" scripts/ci/security.lock
+bash scripts/ci/secrets.sh
+python -m venv "$ci_dir/audit"
+"$ci_dir/audit/bin/pip" install --require-hashes -r scripts/ci/audit.txt
+PATH="$ci_dir/audit/bin:$PATH" bash scripts/ci/audit.sh "$ci_dir/reports/deps"
+docker buildx build --no-cache --platform linux/amd64 --provenance=false --sbom=false \
+  -t "lab-ci:$(git rev-parse HEAD)" --output "type=oci,dest=$ci_dir/image.tar" .
+bash scripts/ci/smoke.sh "$ci_dir/image.tar" "$ci_dir/work"
+bash scripts/ci/scan.sh "$ci_dir/work/layout" "$ci_dir/reports"
 ```
+
+Для SOCKS5 установите PySocks также в audit-venv из проверенного wheel.
+Buildx должен поддерживать экспорт OCI, Docker — его загрузку. При ошибке
+остановитесь. В CI обёртки Buildx отключены для SBOM и provenance,
+поскольку CycloneDX формируется Trivy по итоговому образу, а происхождение
+подтверждает actions/attest для проверенного digest. Сроки хранения
+security-отчётов и архива main составляют 14 дней и 1 день соответственно.
+[Результаты DevSecOps](docs/audit/stage-5-2.md).
 
 Отчёт coverage выводится в терминал и GitHub Step Summary. Измеряется код
 Flask. Тесты Gunicorn и восстановления входят в pytest. При ошибке любой

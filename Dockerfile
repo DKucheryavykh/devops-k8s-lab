@@ -10,7 +10,8 @@ RUN groupadd --gid 10001 app && \
 
 RUN --mount=type=bind,source=app/requirements.txt,target=/tmp/requirements.txt \
     python -m pip install --no-cache-dir --no-compile --require-hashes -r /tmp/requirements.txt && \
-    python -m pip check
+    python -m pip check && \
+    python -m pip uninstall --yes pip
 
 COPY app/app.py app/gunicorn.conf.py ./
 USER 10001:10001
