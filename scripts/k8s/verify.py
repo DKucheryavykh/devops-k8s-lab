@@ -1,8 +1,5 @@
 """Run selected destructive lab checks only on the dedicated kind cluster."""
 
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 import http.client
 import json
 import math
@@ -11,6 +8,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 NS = "devops-v2"
 APP = "devops-demo"
@@ -60,9 +60,7 @@ def wait(test, limit=120):
 def endpoints():
     return {
         e["targetRef"]["name"]: e["conditions"]["ready"]
-        for s in get("endpointslices", "-l", "kubernetes.io/service-name=" + APP)[
-            "items"
-        ]
+        for s in get("endpointslices", "-l", "kubernetes.io/service-name=" + APP)["items"]
         for e in s["endpoints"]
     }
 
@@ -78,9 +76,7 @@ def security():
         c = pod["spec"]["containers"][0]
         print(name, pod["spec"]["nodeName"], c["securityContext"], c["resources"])
         assert pod["spec"]["automountServiceAccountToken"] is False
-        assert (
-            pod["spec"]["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
-        )
+        assert pod["spec"]["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
         assert c["securityContext"]["capabilities"]["drop"] == ["ALL"]
         print(
             inside(
@@ -336,8 +332,10 @@ finally:
         wait(lambda: endpoints().get(name) is False, 35)
         print("withdrawn_s", round(clock() - start, 3))
         wait(
-            lambda: get("pod", name)["status"]["containerStatuses"][0]["restartCount"]
-            > before["restartCount"],
+            lambda: (
+                get("pod", name)["status"]["containerStatuses"][0]["restartCount"]
+                > before["restartCount"]
+            ),
             110,
         )
         wait(stable, 60)
@@ -363,8 +361,7 @@ finally:
         if event["reason"] in ("Killing", "Unhealthy"):
             print(event["reason"], event.get("count"), event["message"])
     assert any(
-        e["reason"] == "Killing" and "liveness probe" in e["message"].lower()
-        for e in events
+        e["reason"] == "Killing" and "liveness probe" in e["message"].lower() for e in events
     )
     wait(lambda: request()[1] == name, 30)
 
@@ -459,11 +456,11 @@ def rollout():
     ]:
         with traffic():
             print(helm(*args, "--wait", "--timeout", "150s"))
-            wait(lambda: stable() and previous.isdisjoint(pods()))
+            wait(lambda previous=previous: stable() and previous.isdisjoint(pods()))
             previous = set(pods())
             print(checksum(), previous)
             assert (checksum() == old) == (expected == message)
-            wait(lambda: request()[2] == expected)
+            wait(lambda expected=expected: request()[2] == expected)
             rows = [request() for _ in range(40)]
             assert (
                 not report(rows)
@@ -518,9 +515,7 @@ def rebalance_edge():
     def ready():
         return {
             p["metadata"]["name"]: p["spec"]["nodeName"]
-            for p in get("pods", "-l", "app.kubernetes.io/name=traefik", ns="lab-edge")[
-                "items"
-            ]
+            for p in get("pods", "-l", "app.kubernetes.io/name=traefik", ns="lab-edge")["items"]
             if not p["metadata"].get("deletionTimestamp")
             and any(
                 c["type"] == "Ready" and c["status"] == "True"
@@ -585,11 +580,7 @@ def hpa():
 
 
 if __name__ == "__main__":
-    if (
-        not os.environ.get("KUBECONFIG")
-        or ":" in os.environ["KUBECONFIG"]
-        or sys.flags.optimize
-    ):
+    if not os.environ.get("KUBECONFIG") or ":" in os.environ["KUBECONFIG"] or sys.flags.optimize:
         raise SystemExit("Set a dedicated KUBECONFIG and disable Python optimization")
     cases = {
         fn.__name__: fn

@@ -1,11 +1,11 @@
 import os
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import signal
 import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
 from prometheus_client.parser import text_string_to_metric_families
@@ -32,8 +32,16 @@ def test_multiprocess(tmp_path):
         port = listener.getsockname()[1]
         fd = listener.fileno()
         master = subprocess.Popen(
-            [sys.executable, "-m", "gunicorn", "-c", "gunicorn.conf.py",
-             "--bind", f"fd://{fd}", "app:app"],
+            [
+                sys.executable,
+                "-m",
+                "gunicorn",
+                "-c",
+                "gunicorn.conf.py",
+                "--bind",
+                f"fd://{fd}",
+                "app:app",
+            ],
             cwd=Path(__file__).resolve().parents[1] / "app",
             env={**os.environ, "PROMETHEUS_MULTIPROC_DIR": str(directory)},
             pass_fds=(fd,),

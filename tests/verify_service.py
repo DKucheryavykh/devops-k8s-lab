@@ -1,9 +1,10 @@
 """Run inside a stage 1 Pod with the Service DNS name and three Pod IPs."""
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+
 import http.client
 import json
 import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 from prometheus_client.parser import text_string_to_metric_families
 

@@ -61,14 +61,24 @@ def observe(response):
         requests.labels(method, route, status).inc()
         latency.labels(method, route).observe(elapsed)
         # Never log headers, arguments, payloads, raw URLs or client identities.
-        severity = "error" if response.status_code >= 500 else (
-            "warn" if response.status_code >= 400 else "info"
+        severity = (
+            "error"
+            if response.status_code >= 500
+            else ("warn" if response.status_code >= 400 else "info")
         )
-        print(json.dumps({
-            "event": "http", "method": method, "route": route,
-            "status": response.status_code, "severity": severity,
-            "duration_ms": round(elapsed * 1000, 3),
-        }), flush=True)
+        print(
+            json.dumps(
+                {
+                    "event": "http",
+                    "method": method,
+                    "route": route,
+                    "status": response.status_code,
+                    "severity": severity,
+                    "duration_ms": round(elapsed * 1000, 3),
+                }
+            ),
+            flush=True,
+        )
     return response
 
 

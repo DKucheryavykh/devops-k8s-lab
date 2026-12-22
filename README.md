@@ -389,39 +389,45 @@ preflight. Внешний timeout ограничивает и последнюю
 
 ## CI/CD
 
-Pipeline реализован с помощью GitHub Actions:
-
 ```text
-Push / Pull Request
-        |
-        v
-     Checkout
-        |
-        v
-Python syntax validation
-        |
-        v
-Docker Compose validation
-        |
-        v
-     Helm lint
-        |
-        v
-   Helm template
-        |
-        v
-  Docker Buildx
-        |
-        v
-   Build image
-        |
-        v
-   Push to GHCR
+PR → main / push → main или feature/devops-lab-v2
+  └─ validate (20 мин, contents read)
+       ├─ pip check → Ruff → pytest + branch coverage ≥ 90%
+       ├─ Compose → Helm → Kubeconform с CRD
+       ├─ Promtool → Actionlint → Buildx без публикации
+       └─ только успешный push в main исходного репозитория
+            └─ publish (15 мин, contents read, packages write) → GHCR
 ```
 
-При `push` в `main` Docker-образ автоматически собирается и публикуется в GHCR.
+Запуск из корня на Linux x86_64 с CPython 3.12, Docker Compose и Buildx.
+Понадобится доступ к PyPI, GitHub, get.helm.sh и raw.githubusercontent.com.
+При SOCKS5 установите PySocks в созданный venv до обращения pip к сети.
 
-Для авторизации используется встроенный `GITHUB_TOKEN`, поэтому отдельный registry password в репозитории не хранится.
+```bash
+ci_dir=$(mktemp -d)
+python3 -m venv "$ci_dir/venv"
+source "$ci_dir/venv/bin/activate"
+python -m pip install --require-hashes -r requirements-ci.txt
+bash scripts/ci/tools.sh "$ci_dir/tools"
+export PATH="$ci_dir/tools:$PATH"
+bash scripts/ci/validate.sh
+docker buildx build --output=type=cacheonly .
+```
+
+Отчёт coverage выводится в терминал и GitHub Step Summary. Измеряется код
+Flask. Тесты Gunicorn и восстановления входят в pytest. При ошибке любой
+проверки публикация блокируется. Для форматирования выполните
+`ruff format app tests scripts monitoring/scripts`. Проверка схем охватывает
+рендер приложения, kubernetes/*.yaml и манифесты monitoring. Helm values
+и kind-config не являются объектами Kubernetes. Проверка схем не заменяет
+admission на сервере. Для изолированной проверки правил используйте
+`bash scripts/ci/rules.sh`. Ожидания находятся в tests/prometheus.
+
+Все Actions закреплены по SHA. Dependabot проверяет версии еженедельно.
+При обновлении Python-зависимостей перепроверьте хеши wheels для Linux amd64.
+Для обновления CLI сверяйте версии и контрольные суммы scripts/ci/tools.lock
+с релизами разработчиков. Для схем обновляйте ревизии в scripts/ci/schema.sh.
+[Матрица локальных проверок](docs/audit/stage-5-1.md).
 
 ## Repository Structure
 

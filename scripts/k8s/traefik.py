@@ -1,12 +1,12 @@
 """Fetch a verified Traefik linux/amd64 OCI archive into a private build directory."""
 
-from functools import cache
-import os
-import subprocess as sp
 import hashlib
 import json
-import tarfile
+import os
+import subprocess as sp
 import sys
+import tarfile
+from functools import cache
 from pathlib import Path
 
 if len(sys.argv) != 2 or sys.flags.optimize:
@@ -64,9 +64,7 @@ def get(d, m=False):
         return json.loads(p.read_bytes())
 
 
-index = get(
-    "sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09", True
-)
+index = get("sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09", True)
 ref = next(
     x
     for x in index["manifests"]

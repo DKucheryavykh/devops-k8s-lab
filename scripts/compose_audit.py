@@ -1,16 +1,17 @@
 """Linux / Docker Compose v2+ runtime checks. Only touches a new random project."""
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+
 import http.client
 import json
 import math
 import os
-from pathlib import Path
 import secrets
 import socket
 import subprocess
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "lab-check-" + secrets.token_hex(5)
@@ -27,8 +28,7 @@ def docker(*args, timeout=45):
 
 
 def compose(*args, timeout=90):
-    return docker("compose", "-p", PROJECT, "-f", "docker-compose.yml",
-                  *args, timeout=timeout)
+    return docker("compose", "-p", PROJECT, "-f", "docker-compose.yml", *args, timeout=timeout)
 
 
 def containers(service=None):
@@ -63,39 +63,61 @@ def request(proxy, path="/", method="GET"):
 
 def summary(label, rows):
     times = sorted(r[2] for r in rows)
-    quantiles = [round(times[math.ceil(q * len(times)) - 1], 3)
-                 for q in (.50, .95, .99)]
+    quantiles = [round(times[math.ceil(q * len(times)) - 1], 3) for q in (0.50, 0.95, 0.99)]
     hits = Counter(r[1] for r in rows if r[1])
-    print(label, "n", len(rows), "statuses", dict(Counter(r[0] for r in rows)),
-          "hosts", dict(hits), "p50/p95/p99_ms", quantiles, flush=True)
+    print(
+        label,
+        "n",
+        len(rows),
+        "statuses",
+        dict(Counter(r[0] for r in rows)),
+        "hosts",
+        dict(hits),
+        "p50/p95/p99_ms",
+        quantiles,
+        flush=True,
+    )
     return hits
 
 
 def counters():
     result = {}
     for host, item in backends().items():
-        value = docker("exec", item["Id"], "python", "-c", """
+        value = docker(
+            "exec",
+            item["Id"],
+            "python",
+            "-c",
+            """
 from urllib.request import urlopen
 from prometheus_client.parser import text_string_to_metric_families
 text = urlopen('http://127.0.0.1:8080/metrics', timeout=3).read().decode()
 metrics = [s for f in text_string_to_metric_families(text) for s in f.samples]
 print(int(sum(s.value for s in metrics if s.name == 'app_requests_total'
     and s.labels == {'method':'GET', 'route':'/', 'status_class':'2xx'})))
-""")
+""",
+        )
         result[host] = int(value)
     return result
 
 
 def stats():
-    csv = compose("exec", "-T", "haproxy", "wget", "-qO-",
-                  "http://127.0.0.1:8404/stats;csv")
-    return [line.split(",")[1] for line in csv.splitlines()
-            if line.startswith("app_backend,app") and line.split(",")[17] == "UP"]
+    csv = compose("exec", "-T", "haproxy", "wget", "-qO-", "http://127.0.0.1:8404/stats;csv")
+    return [
+        line.split(",")[1]
+        for line in csv.splitlines()
+        if line.startswith("app_backend,app") and line.split(",")[17] == "UP"
+    ]
 
 
 def resources():
-    return docker("stats", "--no-stream", "--format",
-                  "{{.Name}} {{.CPUPerc}} {{.MemUsage}}", *compose("ps", "-q").split())
+    return docker(
+        "stats",
+        "--no-stream",
+        "--format",
+        "{{.Name}} {{.CPUPerc}} {{.MemUsage}}",
+        *compose("ps", "-q").split(),
+    )
 
 
 def security():
@@ -106,14 +128,34 @@ def security():
         config, runtime = item["Config"], item["HostConfig"]
         service = config["Labels"]["com.docker.compose.service"]
         ports = item["NetworkSettings"]["Ports"]
-        status = docker("exec", item["Id"], "grep", "-E",
-                        "^(Uid:|Gid:|CapEff:|NoNewPrivs:)", "/proc/1/status")
-        print(item["Name"], "healthy", item["State"]["Health"]["Status"],
-              "ports", ports, "CPU", runtime["NanoCpus"], "bytes", runtime["Memory"],
-              "pids", runtime["PidsLimit"], "tmpfs", runtime.get("Tmpfs"),
-              "grace", config.get("StopTimeout"), "restart", runtime["RestartPolicy"]["Name"],
-              "readonly", runtime["ReadonlyRootfs"], "drop", runtime["CapDrop"], status)
-        fields = {l.split()[0]: l.split()[1] for l in status.splitlines()}
+        status = docker(
+            "exec", item["Id"], "grep", "-E", "^(Uid:|Gid:|CapEff:|NoNewPrivs:)", "/proc/1/status"
+        )
+        print(
+            item["Name"],
+            "healthy",
+            item["State"]["Health"]["Status"],
+            "ports",
+            ports,
+            "CPU",
+            runtime["NanoCpus"],
+            "bytes",
+            runtime["Memory"],
+            "pids",
+            runtime["PidsLimit"],
+            "tmpfs",
+            runtime.get("Tmpfs"),
+            "grace",
+            config.get("StopTimeout"),
+            "restart",
+            runtime["RestartPolicy"]["Name"],
+            "readonly",
+            runtime["ReadonlyRootfs"],
+            "drop",
+            runtime["CapDrop"],
+            status,
+        )
+        fields = {line.split()[0]: line.split()[1] for line in status.splitlines()}
         assert item["State"]["Health"]["Status"] == "healthy"
         assert fields["Uid:"] != "0" and fields["NoNewPrivs:"] == "1"
         assert int(fields["CapEff:"], 16) == 0
@@ -128,9 +170,15 @@ def security():
             assert bindings == [{"HostIp": "127.0.0.1", "HostPort": str(PORTS[service])}]
     # /stats is a backend path on the public listener, never the HAProxy UI.
     assert request("haproxy", "/stats")[0] == 404
-    compose("exec", "-T", "app", "python", "-c",
-            "import socket; s=socket.socket(); s.settimeout(2); "
-            "assert s.connect_ex(('haproxy',8404)) != 0")
+    compose(
+        "exec",
+        "-T",
+        "app",
+        "python",
+        "-c",
+        "import socket; s=socket.socket(); s.settimeout(2); "
+        "assert s.connect_ex(('haproxy',8404)) != 0",
+    )
     print("Stats via container loopback only, no secret. Active:", stats())
 
 
@@ -138,7 +186,7 @@ def cpu_usage():
     # cgroup v2 cumulative CPU time includes health checks and exec overhead.
     def read(item):
         stats = docker("exec", item["Id"], "cat", "/sys/fs/cgroup/cpu.stat")
-        return item["Name"], int(dict(l.split() for l in stats.splitlines())["usage_usec"])
+        return item["Name"], int(dict(line.split() for line in stats.splitlines())["usage_usec"])
 
     items = containers()
     with ThreadPoolExecutor(max_workers=len(items)) as pool:
@@ -153,8 +201,12 @@ def baseline(proxy):
         start = clock()
         rows = list(pool.map(lambda _: request(proxy), range(1000)))
         duration = clock() - start
-        print("batch_s", round(duration, 3), "cgroup CPU delta ms",
-              {k: round((v - cpu[k]) / 1000, 3) for k, v in cpu_usage().items()})
+        print(
+            "batch_s",
+            round(duration, 3),
+            "cgroup CPU delta ms",
+            {k: round((v - cpu[k]) / 1000, 3) for k, v in cpu_usage().items()},
+        )
         print(proxy, "docker stats snapshot", sample.result())
     hits = summary(proxy, rows)
     delta = Counter(counters())
@@ -164,8 +216,19 @@ def baseline(proxy):
 
 
 def scale(n):
-    compose("up", "-d", "--no-build", "--pull", "never", "--scale",
-            f"app={n}", "--wait", "--wait-timeout", "45", "app")
+    compose(
+        "up",
+        "-d",
+        "--no-build",
+        "--pull",
+        "never",
+        "--scale",
+        f"app={n}",
+        "--wait",
+        "--wait-timeout",
+        "45",
+        "app",
+    )
 
 
 def transition(name, action, count):
@@ -178,7 +241,7 @@ def transition(name, action, count):
             start = clock()
             result = request(proxy)
             samples[proxy].append((start, clock(), result))
-            stop.wait(.035)
+            stop.wait(0.035)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(traffic, p) for p in PORTS]
@@ -195,22 +258,30 @@ def transition(name, action, count):
             stop.set()
             for future in futures:
                 future.result()
-    print(name, "command_s", round(done-t0, 3), "expected", sorted(expected),
-          "HAProxy UP", stats())
+    print(
+        name, "command_s", round(done - t0, 3), "expected", sorted(expected), "HAProxy UP", stats()
+    )
     for proxy, events in samples.items():
         summary(name + "/" + proxy, [r for _, _, r in events])
-        errors = [(round(t-t0, 3), r[0]) for t, _, r in events if r[0] != 200]
+        errors = [(round(t - t0, 3), r[0]) for t, _, r in events if r[0] != 200]
         first = {}
         for start, end, result in events:
             if start >= t0 and result[1] in expected:
-                first.setdefault(result[1], round(end-t0, 3))
+                first.setdefault(result[1], round(end - t0, 3))
         failures = [i for i, (_, _, r) in enumerate(events) if r[0] != 200]
         if failures and failures[-1] + 1 < len(events):
             first_fail, last_fail = failures[0], failures[-1]
-            print("first failure to sustained success_s",
-                  round(events[last_fail + 1][1] - events[first_fail][0], 3))
-        print("first responses from expected hosts (s)", first,
-              "first/last error (s,status)", errors[:1], errors[-1:])
+            print(
+                "first failure to sustained success_s",
+                round(events[last_fail + 1][1] - events[first_fail][0], 3),
+            )
+        print(
+            "first responses from expected hosts (s)",
+            first,
+            "first/last error (s,status)",
+            errors[:1],
+            errors[-1:],
+        )
         end = events[-1][1]
         stable = [r for t, _, r in events if t >= end - 3]
         assert stable
@@ -250,13 +321,17 @@ time.sleep(1)
 s.sendall(b'\\r\\n')
 print(s.recv(256).splitlines()[0])
 """
-        proc = subprocess.Popen(["docker", "exec", client["Id"], "python", "-c", code, old],
-                                stdout=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(
+            ["docker", "exec", client["Id"], "python", "-c", code, old],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         try:
             import select
+
             assert select.select([proc.stdout], [], [], 10)[0]
             assert proc.stdout.readline().strip() == "connected"
-            time.sleep(.2)
+            time.sleep(0.2)
             docker("stop", target)
             result = proc.communicate(timeout=8)[0]
             exit_code = docker("inspect", "-f", "{{.State.ExitCode}}", target)
@@ -276,9 +351,20 @@ print(s.recv(256).splitlines()[0])
         docker("stop", target)
         docker("rm", target)
         # Reserve a network slot while Compose replaces the removed container.
-        holder = docker("run", "-d", "--rm", "--network", NETWORK, "--read-only",
-                        "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                        "--entrypoint", "sleep", victim["Config"]["Image"], "90")
+        holder = docker(
+            "run",
+            "-d",
+            "--rm",
+            "--network",
+            NETWORK,
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--entrypoint",
+            "sleep",
+            victim["Config"]["Image"],
+            "90",
+        )
         try:
             scale(3)
             new = set(ip(c) for c in backends().values())
@@ -311,11 +397,21 @@ def main():
     assert not compose("ps", "-aq")
     try:
         compose("run", "-T", "--rm", "--no-deps", "--entrypoint", "nginx", "nginx", "-t")
-        compose("run", "-T", "--rm", "--no-deps", "--entrypoint", "haproxy",
-                "haproxy", "-c", "-f", "/usr/local/etc/haproxy/haproxy.cfg")
+        compose(
+            "run",
+            "-T",
+            "--rm",
+            "--no-deps",
+            "--entrypoint",
+            "haproxy",
+            "haproxy",
+            "-c",
+            "-f",
+            "/usr/local/etc/haproxy/haproxy.cfg",
+        )
         start = clock()
         compose("up", "-d", "--build", "--wait", "--wait-timeout", "60", timeout=240)
-        print("startup_s", round(clock()-start, 3))
+        print("startup_s", round(clock() - start, 3))
         time.sleep(3)
         exercise()
         print("PASS")

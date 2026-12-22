@@ -39,8 +39,7 @@ def test_environment(client, monkeypatch):
 def test_management_routes(client):
     def observations():
         return sum(
-            s.value for s in samples(client)
-            if s.name == "app_request_duration_seconds_count"
+            s.value for s in samples(client) if s.name == "app_request_duration_seconds_count"
         )
 
     before = total(client)

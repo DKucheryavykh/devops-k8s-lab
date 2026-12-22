@@ -1,13 +1,13 @@
 """Load pinned linux/amd64 images directly into v2 containerd. No daemon changes."""
 
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 
 def curl(url, bearer="", span=None):
@@ -91,16 +91,12 @@ def load(line):
             "io.containerd.image.name": image,
             "org.opencontainers.image.ref.name": tag,
         }
-        (work / "index.json").write_text(
-            json.dumps(dict(schemaVersion=2, manifests=[ref]))
-        )
+        (work / "index.json").write_text(json.dumps(dict(schemaVersion=2, manifests=[ref])))
         (work / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
         with tarfile.open(work / "image.tar", "w") as archive:
             for f in ["index.json", "oci-layout", "blobs"]:
                 archive.add(work / f, f)
-        nodes = ["worker", "worker2"] + (
-            ["control-plane"] if "node-exporter" in image else []
-        )
+        nodes = ["worker", "worker2"] + (["control-plane"] if "node-exporter" in image else [])
         for node in nodes:
             with open(work / "image.tar", "rb") as src:
                 subprocess.run(
@@ -125,8 +121,6 @@ def load(line):
 
 
 if __name__ == "__main__":
-    images = (
-        (Path(__file__).resolve().parents[1] / "images.lock").read_text().splitlines()
-    )
+    images = (Path(__file__).resolve().parents[1] / "images.lock").read_text().splitlines()
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(load, images))

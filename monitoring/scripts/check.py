@@ -1,18 +1,18 @@
 """Read-only checks by default. Disruptive lab checks require explicit names."""
 
 import base64
-from collections import Counter
-from contextlib import contextmanager
 import json
 import math
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import Request, build_opener, ProxyHandler
+from urllib.request import ProxyHandler, Request, build_opener
 
 CTX = "kind-devops-lab-v2"
 APP = "devops-v2"
@@ -25,9 +25,7 @@ def kubectl(*args, ns="monitoring"):
 
 
 def k(*args, ns="monitoring", timeout=45):
-    return subprocess.check_output(
-        kubectl(*args, ns=ns), timeout=timeout, text=True
-    ).strip()
+    return subprocess.check_output(kubectl(*args, ns=ns), timeout=timeout, text=True).strip()
 
 
 def get(*args, ns="monitoring"):
@@ -47,9 +45,7 @@ def wait(fn, limit=100, delay=2):
 @contextmanager
 def forward(service, port):
     p = subprocess.Popen(
-        kubectl(
-            "port-forward", "--address=127.0.0.1", "svc/" + service, ":" + str(port)
-        ),
+        kubectl("port-forward", "--address=127.0.0.1", "svc/" + service, ":" + str(port)),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -82,10 +78,7 @@ def query(api, expr, **args):
 
 
 def values(api, expr, by="pod", **args):
-    return {
-        r["metric"].get(by, "total"): float(r["value"][1])
-        for r in query(api, expr, **args)
-    }
+    return {r["metric"].get(by, "total"): float(r["value"][1]) for r in query(api, expr, **args)}
 
 
 def status():
@@ -100,10 +93,7 @@ def status():
                 print(t["labels"].get("job"), t["lastError"][:160])
         rules = api("/api/v1/rules")["data"]["groups"]
         names = {
-            r["name"]: r["health"]
-            for g in rules
-            if g["name"] == "lab.sre"
-            for r in g["rules"]
+            r["name"]: r["health"] for g in rules if g["name"] == "lab.sre" for r in g["rules"]
         }
         print("rules", names)
         for expr in [
@@ -138,11 +128,7 @@ def status():
 
 
 def main():
-    if (
-        not os.getenv("KUBECONFIG")
-        or ":" in os.environ["KUBECONFIG"]
-        or sys.flags.optimize
-    ):
+    if not os.getenv("KUBECONFIG") or ":" in os.environ["KUBECONFIG"] or sys.flags.optimize:
         raise SystemExit("Dedicated KUBECONFIG and assertions required")
     assert {n["metadata"]["name"] for n in get("nodes")["items"]} == {
         "devops-lab-v2-" + s for s in ("control-plane", "worker", "worker2")
@@ -174,10 +160,7 @@ def metrics():
     bucket = "app_request_duration_seconds_bucket" + selector + "}"
 
     def uids():
-        return {
-            p["metadata"]["name"]: p["metadata"]["uid"]
-            for p in get("pods", ns=APP)["items"]
-        }
+        return {p["metadata"]["name"]: p["metadata"]["uid"] for p in get("pods", ns=APP)["items"]}
 
     with forward("lab-prometheus", 9090) as api:
         before = values(api, count)
@@ -201,7 +184,7 @@ def metrics():
         assert (
             pairs
             and pairs[-1][1] > 0
-            and all(a[1] <= b[1] for a, b in zip(pairs, pairs[1:]))
+            and all(a[1] <= b[1] for a, b in zip(pairs, pairs[1:], strict=False))
         )
         for q in [0.50, 0.95, 0.99]:
             target = q * pairs[-1][1]
@@ -215,9 +198,9 @@ def metrics():
                     )
                     break
                 last, low = cumulative, bound
-            actual = values(
-                api, f"histogram_quantile({q},sum by(le)(rate({bucket}[2m])))", time=t
-            )["total"]
+            actual = values(api, f"histogram_quantile({q},sum by(le)(rate({bucket}[2m])))", time=t)[
+                "total"
+            ]
             print(q, "ms", actual * 1000, "from buckets", estimate * 1000)
             assert math.isclose(actual, estimate, rel_tol=1e-6)
 
@@ -226,9 +209,7 @@ def policies():
     # Verify identical Pod IPs from a permitted and an unlabelled client.
     targets = []
     for ns, port in [(APP, 8080), ("lab-edge", 9100)]:
-        targets.append(
-            get("pods", ns=ns)["items"][0]["status"]["podIP"] + ":" + str(port)
-        )
+        targets.append(get("pods", ns=ns)["items"][0]["status"]["podIP"] + ":" + str(port))
     created = []
     try:
         for name, label in [("positive", "prometheus"), ("negative", "other")]:
@@ -308,9 +289,7 @@ def alert():
     def notified(state):
         rows = k("logs", "deploy/lab-receiver", "--since-time=" + since)
         for row in rows.splitlines():
-            if json.loads(row) == dict(
-                route="/urgent", alert="ApplicationDown", status=state
-            ):
+            if json.loads(row) == dict(route="/urgent", alert="ApplicationDown", status=state):
                 print(round(clock() - start, 2), "webhook", row)
                 return True
 
@@ -340,7 +319,7 @@ def alert():
                 )
                 marked.append(name)
             for phase in ["pending", "firing"]:
-                wait(lambda: state() == phase, 110, 3)
+                wait(lambda phase=phase: state() == phase, 110, 3)
                 print(round(clock() - start, 2), phase)
             wait(lambda: notified("firing"), 60, 3)
         finally:
@@ -358,10 +337,7 @@ def alert():
                 except subprocess.SubprocessError:
                     print("Check readiness marker", name)
             wait(
-                lambda: get("deploy", "devops-demo", ns=APP)["status"].get(
-                    "readyReplicas"
-                )
-                == 3,
+                lambda: get("deploy", "devops-demo", ns=APP)["status"].get("readyReplicas") == 3,
                 45,
             )
             print(round(clock() - start, 2), "3 Ready", traffic(3))
@@ -394,9 +370,10 @@ def scale():
 
         def observed(n):
             wait(
-                lambda: list(values(api, metric).values()) == [n]
-                and get("deploy", "devops-demo", ns=APP)["status"].get("readyReplicas")
-                == n,
+                lambda: (
+                    list(values(api, metric).values()) == [n]
+                    and get("deploy", "devops-demo", ns=APP)["status"].get("readyReplicas") == n
+                ),
                 210,
                 5,
             )
@@ -427,10 +404,7 @@ def scale():
             import itertools
 
             steps = [
-                key
-                for key, group in itertools.groupby(
-                    int(float(x[1])) for x in row["values"]
-                )
+                key for key, group in itertools.groupby(int(float(x[1])) for x in row["values"])
             ]
             print(row["metric"]["__name__"], steps)
             assert steps == [3, 4, 3]
@@ -457,9 +431,7 @@ def persist():
     print("historical", t, baseline, "PVC", uid)
     print(k("delete", "pod", name, "--timeout=100s", timeout=115))
     wait(lambda: bool(k("get", "pod", name, "--ignore-not-found", "-oname")), 60)
-    print(
-        k("wait", "--for=condition=Ready", "pod/" + name, "--timeout=180s", timeout=190)
-    )
+    print(k("wait", "--for=condition=Ready", "pod/" + name, "--timeout=180s", timeout=190))
     cur = get("pod", name)
     print("UID", prev["metadata"]["uid"], cur["metadata"]["uid"])
     assert (
@@ -474,9 +446,7 @@ def persist():
 
 def grafana_auth():
     data = get("secret", "lab-grafana-admin")["data"]
-    credentials = b":".join(
-        base64.b64decode(data["admin-" + x]) for x in ["user", "password"]
-    )
+    credentials = b":".join(base64.b64decode(data["admin-" + x]) for x in ["user", "password"])
     auth = {"Authorization": "Basic " + base64.b64encode(credentials).decode()}
     return auth
 
@@ -491,19 +461,14 @@ def dashboards():
         assert grafana("/api/health")["database"] == "ok"
         for uid in ("lab-prom", "lab-loki"):
             assert (
-                grafana("/api/datasources/uid/" + uid + "/health", headers=auth)[
-                    "status"
-                ]
-                == "OK"
+                grafana("/api/datasources/uid/" + uid + "/health", headers=auth)["status"] == "OK"
             )
         sources = grafana("/api/datasources", headers=auth)
         print("datasources", [(x["uid"], x["type"]) for x in sources])
         assert {"lab-prom", "lab-loki"} <= {s["uid"] for s in sources}
         for f in sorted(Path("monitoring/dashboards").glob("*.json")):
             obj = json.loads(f.read_text())
-            saved = grafana("/api/dashboards/uid/" + obj["uid"], headers=auth)[
-                "dashboard"
-            ]
+            saved = grafana("/api/dashboards/uid/" + obj["uid"], headers=auth)["dashboard"]
             assert saved["title"] == obj["title"]
             print(saved["title"], len(saved["panels"]))
             for p in saved["panels"]:
@@ -515,14 +480,12 @@ def dashboards():
                         var["current"]["value"].replace("$__all", ".*"),
                     )
                 if obj["uid"] == "lab-logs":
-                    result = loki(
-                        "/loki/api/v1/query_range", query=expr, since="15m", limit=30
-                    )["data"]["result"]
+                    result = loki("/loki/api/v1/query_range", query=expr, since="15m", limit=30)[
+                        "data"
+                    ]["result"]
                 else:
                     result = query(prom, expr)
-                    assert any(math.isfinite(float(r["value"][1])) for r in result), p[
-                        "title"
-                    ]
+                    assert any(math.isfinite(float(r["value"][1])) for r in result), p["title"]
                 print(p["title"], len(result))
                 assert result, p["title"]
 
@@ -534,9 +497,7 @@ def logs():
     hosts = traffic(6)
     try:
         http.open(
-            Request(
-                "http://127.0.0.1:18081/not-public", headers={"Host": "app.lab.test"}
-            ),
+            Request("http://127.0.0.1:18081/not-public", headers={"Host": "app.lab.test"}),
             timeout=4,
         )
     except HTTPError as e:
@@ -557,15 +518,11 @@ else: raise AssertionError()
     )
     with forward("loki", 3100) as api:
         for ns in [APP, "lab-edge"]:
-            expr = (
-                '{namespace="'
-                + ns
-                + '",job="lab-http"} | json | status="404" | severity="warn"'
-            )
+            expr = '{namespace="' + ns + '",job="lab-http"} | json | status="404" | severity="warn"'
             if ns == APP:
                 expr += ' | pod="' + pod + '"'
 
-            def rows():
+            def rows(expr=expr):
                 return api(
                     "/loki/api/v1/query_range",
                     query=expr,
@@ -581,14 +538,11 @@ else: raise AssertionError()
                 print(ns, row)
         labels = api("/loki/api/v1/labels")["data"]
         print("indexed labels", labels)
-        assert not {"pod", "status", "severity", "path", "request_id"}.intersection(
-            labels
-        )
+        assert not {"pod", "status", "severity", "path", "request_id"}.intersection(labels)
 
 
 checks = {
-    f.__name__: f
-    for f in [status, metrics, policies, alert, persist, logs, dashboards, scale]
+    f.__name__: f for f in [status, metrics, policies, alert, persist, logs, dashboards, scale]
 }
 if __name__ == "__main__":
     main()

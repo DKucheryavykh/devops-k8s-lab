@@ -5,14 +5,14 @@ import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
+import yaml
 from cryptography import x509
 from cryptography.x509.oid import NameOID
-import yaml
 
 CLUSTER = os.environ.get("LAB_CLUSTER", "devops-lab-v2")
 if CLUSTER not in {"devops-lab-v2", "devops-lab-v2-acceptance"}:
@@ -27,9 +27,7 @@ def kubectl(*args, data=None):
 
 def approve_serving(reviewed=None, docker_ips=None):
     nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
-    expected = {
-        CLUSTER + suffix for suffix in ("-control-plane", "-worker", "-worker2")
-    }
+    expected = {CLUSTER + suffix for suffix in ("-control-plane", "-worker", "-worker2")}
     if {n["metadata"]["name"] for n in nodes} != expected:
         raise RuntimeError("Unexpected node set")
     addresses = {
@@ -67,19 +65,18 @@ def approve_serving(reviewed=None, docker_ips=None):
             == [x509.NameAttribute(NameOID.ORGANIZATION_NAME, "system:nodes")]
             and set(sans.get_values_for_type(x509.IPAddress)) == addresses[name]
             and all(
-                isinstance(a, x509.IPAddress)
-                or (isinstance(a, x509.DNSName) and a.value == name)
+                isinstance(a, x509.IPAddress) or (isinstance(a, x509.DNSName) and a.value == name)
                 for a in sans
             )
             and "server auth" in spec["usages"]
-            and set(spec["usages"])
-            <= {"server auth", "key encipherment", "digital signature"}
+            and set(spec["usages"]) <= {"server auth", "key encipherment", "digital signature"}
         ):
             raise RuntimeError("Unexpected serving CSR for " + name)
         batch.append(obj)
-    if reviewed is not None and {
-        o["metadata"]["name"]: o["metadata"]["uid"] for o in batch
-    } != reviewed:
+    if (
+        reviewed is not None
+        and {o["metadata"]["name"]: o["metadata"]["uid"] for o in batch} != reviewed
+    ):
         raise SystemExit("Pending CSR set changed. Review again.")
     for obj in batch:
         name = obj["metadata"]["name"]
@@ -87,13 +84,25 @@ def approve_serving(reviewed=None, docker_ips=None):
             kubectl("certificate", "approve", name)
         else:
             # PUT preserves the validated UID and resourceVersion on conflicts.
-            obj["status"] = {"conditions": [{
-                "type": "Approved", "status": "True", "reason": "LabReview",
-                "message": "Reviewed kind serving CSR",
-            }]}
+            obj["status"] = {
+                "conditions": [
+                    {
+                        "type": "Approved",
+                        "status": "True",
+                        "reason": "LabReview",
+                        "message": "Reviewed kind serving CSR",
+                    }
+                ]
+            }
             path = "/apis/certificates.k8s.io/v1/certificatesigningrequests/"
-            kubectl("replace", "--raw", path + name + "/approval", "-f", "-",
-                    data=json.dumps(obj).encode())
+            kubectl(
+                "replace",
+                "--raw",
+                path + name + "/approval",
+                "-f",
+                "-",
+                data=json.dumps(obj).encode(),
+            )
         print("Approved", name)
 
 
@@ -141,8 +150,7 @@ def install(docs):
             "req",
         )
         Path(folder, "ext").write_text(
-            "subjectAltName=DNS:metrics-server.kube-system.svc\n"
-            "extendedKeyUsage=serverAuth\n"
+            "subjectAltName=DNS:metrics-server.kube-system.svc\nextendedKeyUsage=serverAuth\n"
         )
         ssl(
             "x509",
@@ -178,13 +186,9 @@ def install(docs):
             doc["spec"]["caBundle"] = ca
         if doc["kind"] == "Deployment":
             pod = doc["spec"]["template"]["spec"]
-            pod["volumes"].append(
-                {"name": "tls", "secret": {"secretName": "metrics-serving"}}
-            )
+            pod["volumes"].append({"name": "tls", "secret": {"secretName": "metrics-serving"}})
             container = pod["containers"][0]
-            container["volumeMounts"].append(
-                {"name": "tls", "mountPath": "/tls", "readOnly": True}
-            )
+            container["volumeMounts"].append({"name": "tls", "mountPath": "/tls", "readOnly": True})
             container["args"].extend(
                 [
                     "--tls-cert-file=/tls/tls.crt",
@@ -196,11 +200,7 @@ def install(docs):
 
 
 if __name__ == "__main__":
-    if (
-        len(sys.argv) > 2
-        or not os.environ.get("KUBECONFIG")
-        or ":" in os.environ["KUBECONFIG"]
-    ):
+    if len(sys.argv) > 2 or not os.environ.get("KUBECONFIG") or ":" in os.environ["KUBECONFIG"]:
         raise SystemExit("Specify a dedicated KUBECONFIG")
     if len(sys.argv) == 2:
         if not Path(sys.argv[1]).is_file():
@@ -223,9 +223,7 @@ if __name__ == "__main__":
             "--ignore-not-found",
             "-oname",
         ):
-            raise SystemExit(
-                "Metrics serving secret already exists. Refusing to replace it."
-            )
+            raise SystemExit("Metrics serving secret already exists. Refusing to replace it.")
     approve_serving()
     if len(sys.argv) == 2:
         install(docs)
