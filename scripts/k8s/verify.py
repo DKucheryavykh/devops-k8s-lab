@@ -276,7 +276,25 @@ def traffic():
     assert not errors
 
 
+DISRUPTIVE = {"deletion", "liveness", "readiness", "rollout", "drain"}
+
+
+def require_acceptance():
+    # Ownership is a policy, never inferred from an absent Application or failed API.
+    if CTX != "kind-devops-lab-v2-acceptance":
+        raise SystemExit("GitOps: disruptive checks require a separate acceptance cluster")
+    names = {node["metadata"]["name"] for node in get("nodes")["items"]}
+    if names != WORKERS | {CLUSTER + "-control-plane"}:
+        raise SystemExit("Unexpected acceptance nodes")
+    if k("get", "crd", "applications.argoproj.io", "--ignore-not-found", "-oname"):
+        raise SystemExit("Argo CD detected on acceptance cluster")
+    meta = get("deployment", APP)["metadata"].get("annotations", {})
+    if "argocd.argoproj.io/tracking-id" in meta or meta.get("meta.helm.sh/release-name") != APP:
+        raise SystemExit("Unexpected Deployment ownership")
+
+
 def deletion():
+    require_acceptance()
     name = next(iter(pods()))
     with traffic():
         print(k("delete", "pod", name, "--wait=false"))
@@ -285,8 +303,7 @@ def deletion():
 
 def liveness():
     """Block only Gunicorn workers in one acceptance Pod, leaving the master running."""
-    if CLUSTER != "devops-lab-v2-acceptance":
-        raise SystemExit("Liveness fault injection requires the acceptance cluster")
+    require_acceptance()
     name, pod = next(iter(pods().items()))
     uid = pod["metadata"]["uid"]
     before = pod["status"]["containerStatuses"][0]
@@ -367,6 +384,7 @@ finally:
 
 
 def readiness():
+    require_acceptance()
     name, p = next(iter(pods().items()))
     uid = p["metadata"]["uid"]
     dns = "import socket; print(socket.gethostbyname('devops-demo.devops-v2.svc.cluster.local'))"
@@ -428,6 +446,8 @@ for path in ['/ready','/health']:
 
 
 def rollout():
+    require_acceptance()
+
     def helm(*args):
         return run("helm", *args, "-n", NS, "--kube-context", CTX)
 
@@ -471,6 +491,7 @@ def rollout():
 
 
 def drain():
+    require_acceptance()
     counts = Counter(p["spec"]["nodeName"] for p in pods().values())
     print(counts, k("get", "pdb"))
     node = counts.most_common(1)[0][0]
@@ -599,6 +620,8 @@ if __name__ == "__main__":
     }
     if not sys.argv[1:] or set(sys.argv[1:]) - cases.keys():
         raise SystemExit("Select checks: " + " ".join(cases))
+    if DISRUPTIVE.intersection(sys.argv[1:]):
+        require_acceptance()
     assert {n["metadata"]["name"] for n in get("nodes")["items"]} == WORKERS | {
         CLUSTER + "-control-plane"
     }

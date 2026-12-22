@@ -218,6 +218,13 @@ Bootstrap оставляет ресурсы для диагностики и о�
 `kind delete cluster --name devops-lab-v2-acceptance`. Удаляйте локальный
 тег приёмки и временные каталоги только если их создал этот запуск.
 
+### Управление через GitOps
+
+В devops-lab-v2 приложение управляется Argo CD. Проверка текущего
+состояния — `bash gitops/argocd/check.sh`. См. [Foundation](gitops/argocd/README.md)
+и [процедуру передачи и аварийного возврата](gitops/devops-v2/README.md).
+Не обновляйте devops-demo через Helm. Bootstrap применим только к новому кластеру.
+
 ### Существующий кластер и испытания
 
 ```bash
@@ -225,11 +232,13 @@ export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
 test -s "$KUBECONFIG" || exit 1
 kubectl -n devops-v2 get pods,hpa,pdb
 curl --noproxy '*' -H 'Host: app.lab.test' http://127.0.0.1:18081/
-python3 -u scripts/k8s/verify.py security policy gateway deletion readiness rollout drain hpa
+python3 -u scripts/k8s/verify.py security policy gateway
 ```
 
 Запускайте проверки только в выделенной лаборатории без постороннего
-трафика. Имена сценариев можно передавать по одному. Тесты создают
+трафика. Имена сценариев можно передавать по одному. Сценарии deletion, readiness,
+liveness, rollout и drain доступны только в новом devops-lab-v2-acceptance
+без Argo CD при подтверждённом владельце Helm. Тесты создают
 временных клиентов, удаляют одну реплику, меняют готовность, выполняют
 upgrade/rollback Helm, drain/uncordon и нагружают приложение. Перед drain
 проверьте, что на worker нет сторонних нагрузок или важных emptyDir.
@@ -347,9 +356,10 @@ kubectl top nodes
 bash monitoring/scripts/install.sh
 ```
 
-Установщик собирает образ `2.0.0-obs`, проверяет digest из
-`monitoring/images.lock` и импортирует linux/amd64 в containerd узлов.
-Затем обновляет приложение и Traefik и вызывает `monitoring/scripts/stack.sh`.
+Установщик обновляет Traefik и компоненты мониторинга, не меняя релиз
+приложения. Для тестовых клиентов policies нужен локальный образ
+`2.0.0-local` из bootstrap на workers. Установщик проверяет digest
+компонентов из monitoring/images.lock и запускает monitoring/scripts/stack.sh.
 Последний можно запускать отдельно для повторного применения Helm values,
 JSON дашбордов, ServiceMonitor, правил и манифестов с уже загруженными
 образами. При изменении кода используйте новый тег и обновите ссылки на него.
@@ -403,8 +413,8 @@ python3 -u monitoring/scripts/check.py status
 | policies | Два временных клиента, allow/deny для приложения и Traefik |
 | logs | Тестовые HTTP 200 и 404, проверка фильтрации в Loki |
 | dashboards | Сверка JSON через Grafana API и запросов в обоих источниках после сбора данных |
-| alert | **Временная недоступность приложения**. Снимает готовность всех реплик до firing, восстанавливает в finally, проверяет resolved |
-| scale | Временно меняет нижнюю границу HPA с 3 до 4, возвращает 3 и сверяет обе серии Grafana |
+| alert | Заблокирован для защиты готовности приложения |
+| scale | Заблокирован для защиты управляемого HPA |
 | persist | Удаляет один Pod Prometheus. Во время восстановления есть перерыв в сборе метрик |
 
 После прерывания проверьте отсутствие `/tmp/unready` на репликах приложения,

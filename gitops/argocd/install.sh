@@ -33,5 +33,6 @@ echo "f97db3ace770f5e137a21fe0faaa4b5b849276991c4062c1e88ace8b6c147d22  $chart" 
 opts=(-n argocd -f values.yaml --post-renderer "$PWD/post-render")
 h template argocd "$chart" "${opts[@]}" >/dev/null
 k apply -f namespace.yaml
+python3 registration.py prepare
 h upgrade --install argocd "$chart" "${opts[@]}" --wait --timeout 7m --history-max 3
 k apply -f projects.yaml

@@ -128,6 +128,8 @@ def status():
 
 
 def main():
+    if {"alert", "scale"}.intersection(sys.argv[1:]):
+        raise SystemExit("GitOps: legacy readiness and HPA mutations are disabled")
     if not os.getenv("KUBECONFIG") or ":" in os.environ["KUBECONFIG"] or sys.flags.optimize:
         raise SystemExit("Dedicated KUBECONFIG and assertions required")
     assert {n["metadata"]["name"] for n in get("nodes")["items"]} == {
@@ -225,7 +227,7 @@ def policies():
                 containers=[
                     dict(
                         name="test",
-                        image="devops-lab-v2-app:2.0.0-obs",
+                        image="devops-lab-v2-app:2.0.0-local",
                         imagePullPolicy="Never",
                         command=["sleep", "180"],
                         securityContext=dict(
@@ -278,136 +280,6 @@ except urllib.error.URLError as e:
         assert e.code == 404
     else:
         raise AssertionError("Metrics exposed")
-
-
-def alert():
-    names = [p["metadata"]["name"] for p in get("pods", ns=APP)["items"]]
-    assert len(names) == 3
-    start = clock()
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-    def notified(state):
-        rows = k("logs", "deploy/lab-receiver", "--since-time=" + since)
-        for row in rows.splitlines():
-            if json.loads(row) == dict(route="/urgent", alert="ApplicationDown", status=state):
-                print(round(clock() - start, 2), "webhook", row)
-                return True
-
-    with forward("lab-prometheus", 9090) as api:
-
-        def state():
-            return next(
-                r["state"]
-                for g in api("/api/v1/rules")["data"]["groups"]
-                if g["name"] == "lab.sre"
-                for r in g["rules"]
-                if r["name"] == "ApplicationDown"
-            )
-
-        assert state() == "inactive"
-        marked = []
-        try:
-            for name in names:
-                k(
-                    "exec",
-                    name,
-                    "--",
-                    "python",
-                    "-c",
-                    "open('/tmp/unready','x').close()",
-                    ns=APP,
-                )
-                marked.append(name)
-            for phase in ["pending", "firing"]:
-                wait(lambda phase=phase: state() == phase, 110, 3)
-                print(round(clock() - start, 2), phase)
-            wait(lambda: notified("firing"), 60, 3)
-        finally:
-            for name in marked:
-                try:
-                    k(
-                        "exec",
-                        name,
-                        "--",
-                        "python",
-                        "-c",
-                        "from pathlib import Path; Path('/tmp/unready').unlink(missing_ok=True)",
-                        ns=APP,
-                    )
-                except subprocess.SubprocessError:
-                    print("Check readiness marker", name)
-            wait(
-                lambda: get("deploy", "devops-demo", ns=APP)["status"].get("readyReplicas") == 3,
-                45,
-            )
-            print(round(clock() - start, 2), "3 Ready", traffic(3))
-        wait(lambda: state() == "inactive", 120, 3)
-        print(round(clock() - start, 2), "inactive")
-        wait(lambda: notified("resolved"), 100, 3)
-
-
-def scale():
-    metric = 'kube_horizontalpodautoscaler_status_current_replicas{namespace="devops-v2",horizontalpodautoscaler="devops-demo"}'
-
-    def patch(old, new):
-        data = [
-            dict(op="test", path="/spec/minReplicas", value=old),
-            dict(op="replace", path="/spec/minReplicas", value=new),
-        ]
-        print(
-            k(
-                "patch",
-                "hpa",
-                "devops-demo",
-                "--type=json",
-                "-p",
-                json.dumps(data),
-                ns=APP,
-            )
-        )
-
-    with forward("lab-prometheus", 9090) as api:
-
-        def observed(n):
-            wait(
-                lambda: (
-                    list(values(api, metric).values()) == [n]
-                    and get("deploy", "devops-demo", ns=APP)["status"].get("readyReplicas") == n
-                ),
-                210,
-                5,
-            )
-            print(time.time(), n, "ready and observed")
-
-        observed(3)
-        start = time.time() - 5
-        patch(3, 4)
-        try:
-            observed(4)
-        finally:
-            patch(4, 3)
-        observed(3)
-    with forward("monitoring-grafana", 80) as api:
-        auth = grafana_auth()
-        obj = api("/api/dashboards/uid/lab-hpa", headers=auth)["dashboard"]
-        expr = obj["panels"][0]["targets"][0]["expr"].replace("$namespace", APP)
-        series = api(
-            "/api/datasources/proxy/uid/lab-prom/api/v1/query_range",
-            headers=auth,
-            query=expr,
-            start=start,
-            end=time.time(),
-            step="1",
-        )["data"]["result"]
-        assert len(series) == 2
-        for row in series:
-            import itertools
-
-            steps = [
-                key for key, group in itertools.groupby(int(float(x[1])) for x in row["values"])
-            ]
-            print(row["metric"]["__name__"], steps)
-            assert steps == [3, 4, 3]
 
 
 def persist():
@@ -541,8 +413,6 @@ else: raise AssertionError()
         assert not {"pod", "status", "severity", "path", "request_id"}.intersection(labels)
 
 
-checks = {
-    f.__name__: f for f in [status, metrics, policies, alert, persist, logs, dashboards, scale]
-}
+checks = {f.__name__: f for f in [status, metrics, policies, persist, logs, dashboards]}
 if __name__ == "__main__":
     main()

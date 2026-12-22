@@ -38,6 +38,9 @@ app=devops-lab-v2-app:$tag
 timeout 360 docker build -t "$app" .
 timeout 300 kind create cluster --name "$n" --image "$node" --config "$d/kind.yaml" --kubeconfig "$KUBECONFIG" --retain
 k(){ timeout 150 kubectl --context "kind-$n" "$@"; }
+# Fresh clusters only. Absence of an API response must never authorize install.
+existing=$(k get ns devops-v2 argocd --ignore-not-found -o name)
+[[ -z $existing ]] || { echo "Existing lab ownership" >&2; exit 1; }
 while read -r image digest; do
   if timeout 15 docker image inspect "$image" >/dev/null 2>&1; then
     echo "Checking cached $image"
@@ -67,7 +70,9 @@ k apply -f kubernetes/namespace.yaml
 python3 scripts/k8s/metrics.py "$d/ms.yaml"
 k apply -f kubernetes/edge.yaml -f kubernetes/rbac.yaml
 helm template devops-demo helm/devops-demo --set-string image.tag="$tag" -n devops-v2 | k apply --dry-run=server -n devops-v2 -f -
-timeout 165 helm install devops-demo helm/devops-demo --set-string image.tag="$tag" -n devops-v2 --wait --timeout 150s
+crd=$(k get crd applications.argoproj.io --ignore-not-found -o name)
+[[ -z $crd ]] || { echo "Unexpected Argo CD on fresh cluster" >&2; exit 1; }
+timeout 165 helm --kube-context "kind-$n" install devops-demo helm/devops-demo --set-string image.tag="$tag" -n devops-v2 --wait --timeout 150s
 k wait -n devops-v2 --for=jsonpath='{.status.readyReplicas}'=3 deployment/devops-demo --timeout=120s
 k rollout status -n lab-edge deployment/traefik --timeout=120s
 k wait -n lab-edge --for=condition=Programmed gateway/public --timeout=120s

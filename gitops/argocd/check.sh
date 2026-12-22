@@ -2,30 +2,21 @@
 # No writes to application resources. No credentials printed or stored.
 set -euo pipefail
 export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+cd "$(dirname "$0")"
 ctx=kind-devops-lab-v2
 k(){ timeout 60 kubectl --context "$ctx" "$@"; }
 a(){ k -n argocd "$@"; }
 for d in deployment/argocd-server deployment/argocd-repo-server deployment/argocd-redis statefulset/argocd-application-controller; do
   a rollout status "$d" --timeout=45s
 done
-objects=$(a get applications.argoproj.io,applicationsets.argoproj.io -o name)
-[[ -z $objects ]]
+python3 registration.py check
+python3 verify.py "${1:-adopted}"
 a get svc -o json | python3 -c '
 import json,sys
 ss=json.load(sys.stdin)["items"]
 if not ss or any(s["spec"]["type"]!="ClusterIP" or s["spec"].get("externalIPs") for s in ss):
     sys.exit("Unexpected Service exposure")
 print("Services internal:",len(ss))'
-for sa in argocd-application-controller argocd-server argocd-repo-server; do
-  for op in "patch deployments.apps" "get secrets"; do
-    read -r verb resource <<<"$op"
-    if reply=$(k auth can-i "$verb" "$resource" -n devops-v2 --as="system:serviceaccount:argocd:$sa"); then
-      echo "Unexpected access: $sa $op"; exit 1
-    fi
-    [[ $reply == no ]]
-    echo "$sa $op devops-v2 denied"
-  done
-done
 tmp=$(mktemp -d)
 a get secret argocd-secret -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$tmp/ca.crt"
 kubectl --context "$ctx" -n argocd port-forward --address=127.0.0.1 svc/argocd-server :443 >"$tmp/forward" 2>&1 &
@@ -48,20 +39,28 @@ for path in '' healthz api/version api/v1/applications; do
     api/v1/applications) [[ $code == 401 || $code == 403 ]] ;;
   esac
 done
-digest=sha256:9695d2ddf52feedf3aaac891e25ddaf0a473047aff3e4e7df2f1d907fd5a2dfc
+# Optional only: a temporary checkout inside repo-server, never a sync.
+[[ ${2:-} == --network ]] || exit 0
+source_fields=$(python3 -c 'import yaml
+s=yaml.safe_load(open("../devops-v2/application.yaml"))["spec"]["source"]
+print(s["targetRevision"],s["helm"]["valuesObject"]["image"]["digest"])')
+read -r revision digest <<< "$source_fields"
+[[ $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]]
 a exec deploy/argocd-repo-server -c repo-server -- sh -ec '
   dir=$(mktemp -d)
   trap "rm -rf -- $dir" EXIT
   printf "GET /v2/ HTTP/1.1\r\nHost: ghcr.io\r\nConnection: close\r\n\r\n" |
     openssl s_client -quiet -connect ghcr.io:443 -servername ghcr.io -verify_hostname ghcr.io -verify_return_error > "$dir/response" 2>/dev/null
   head -1 "$dir/response" | grep " 401 "
-  git clone --quiet --depth 1 --branch main https://github.com/DKucheryavykh/devops-k8s-lab.git "$dir/src"
-  cd "$dir/src"
-  git rev-parse HEAD
+  cd "$dir"
+  git init -q
+  git fetch -q --depth 1 https://github.com/DKucheryavykh/devops-k8s-lab.git "$2"
+  git checkout -q --detach FETCH_HEAD
+  test "$(git rev-parse HEAD)" = "$2"
   helm version --short
   helm template devops-demo helm/devops-demo -n devops-v2 --set image.pullPolicy=IfNotPresent \
     --set-string image.repository=ghcr.io/dkucheryavykh/devops-k8s-lab --set-string image.digest="$1" > "$dir/render"
   grep "^kind: " "$dir/render"
   test "$(grep -c "^kind: " "$dir/render")" = 8
   grep -F "ghcr.io/dkucheryavykh/devops-k8s-lab@$1" "$dir/render"
-' sh "$digest"
+' sh "$digest" "$revision"
