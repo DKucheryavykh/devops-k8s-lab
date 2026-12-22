@@ -1,0 +1,127 @@
+rule_files:
+- rules.yml
+evaluation_interval: 15s
+tests:
+- name: Firing, hold time and recovery
+  interval: 15s
+  input_series:
+  - series: up{namespace="devops-v2",service="devops-demo"}
+    values: 0x24 1x4
+  - series: app_requests_total{namespace="devops-v2",status_class="5xx"}
+    values: 0+10x28
+  - series: app_requests_total{namespace="devops-v2",status_class="2xx"}
+    values: 0+90x28
+  - series: app_request_duration_seconds_bucket{namespace="devops-v2",le="0.25"}
+    values: 0+50x28
+  - series: app_request_duration_seconds_bucket{namespace="devops-v2",le="1"}
+    values: 0+100x28
+  - series: app_request_duration_seconds_bucket{namespace="devops-v2",le="+Inf"}
+    values: 0+100x28
+  - series: app_request_duration_seconds_count{namespace="devops-v2"}
+    values: 0+100x28
+  - series: kube_pod_container_status_waiting_reason{namespace="devops-v2",reason="CrashLoopBackOff"}
+    values: 1x28
+  - series: kube_deployment_spec_replicas{namespace="devops-v2",deployment="devops-demo"}
+    values: 3x28
+  - series: kube_deployment_status_replicas_available{namespace="devops-v2",deployment="devops-demo"}
+    values: 2x28
+  - series: container_memory_working_set_bytes{namespace="devops-v2",pod="demo",container="app"}
+    values: 90x28
+  - series: kube_pod_container_resource_limits{namespace="devops-v2",pod="demo",container="app",resource="memory",unit="byte"}
+    values: 100x28
+  - series: kube_node_status_condition{node="worker",condition="Ready",status="true"}
+    values: '0x28'
+  alert_rule_test:
+  - eval_time: 30s
+    alertname: ApplicationDown
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: ApplicationDown
+    exp_alerts: &id001
+    - exp_labels:
+        namespace: devops-v2
+        severity: critical
+      exp_annotations:
+        summary: No available application replicas or no healthy scrape targets
+  - eval_time: 6m
+    alertname: ApplicationDown
+    exp_alerts: *id001
+  - eval_time: 6m
+    alertname: HighErrorRate
+    exp_alerts:
+    - exp_labels:
+        namespace: devops-v2
+        severity: critical
+      exp_annotations:
+        summary: Application 5xx share above 5%
+  - eval_time: 6m
+    alertname: HighLatency
+    exp_alerts:
+    - exp_labels:
+        namespace: devops-v2
+        severity: warning
+      exp_annotations:
+        summary: Flask p95 above 250 ms
+  - eval_time: 6m
+    alertname: PodCrashLooping
+    exp_alerts:
+    - exp_labels:
+        namespace: devops-v2
+        reason: CrashLoopBackOff
+        severity: warning
+      exp_annotations:
+        summary: Container repeatedly fails to start
+  - eval_time: 6m
+    alertname: DeploymentReplicasMismatch
+    exp_alerts:
+    - exp_labels:
+        namespace: devops-v2
+        deployment: devops-demo
+        severity: warning
+      exp_annotations:
+        summary: Deployment below desired replicas
+  - eval_time: 6m
+    alertname: HighMemoryUsage
+    exp_alerts:
+    - exp_labels:
+        namespace: devops-v2
+        pod: demo
+        container: app
+        severity: warning
+      exp_annotations:
+        summary: Container working set above 85% of memory limit
+  - eval_time: 6m
+    alertname: NodeNotReady
+    exp_alerts:
+    - exp_labels:
+        node: worker
+        condition: Ready
+        status: 'true'
+        severity: critical
+      exp_annotations:
+        summary: Kubernetes node not Ready
+  - eval_time: 7m
+    alertname: ApplicationDown
+    exp_alerts: []
+- name: Below volume threshold
+  interval: 15s
+  input_series:
+  - series: app_requests_total{namespace="devops-v2",status_class="5xx"}
+    values: 0+1x28
+  - series: app_requests_total{namespace="devops-v2",status_class="2xx"}
+    values: 0+0x28
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: HighErrorRate
+    exp_alerts: []
+- name: Exactly five percent
+  interval: 15s
+  input_series:
+  - series: app_requests_total{namespace="devops-v2",status_class="5xx"}
+    values: 0+5x28
+  - series: app_requests_total{namespace="devops-v2",status_class="2xx"}
+    values: 0+95x28
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: HighErrorRate
+    exp_alerts: []

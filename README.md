@@ -20,15 +20,14 @@ GitHub Actions
               |
               v
              GHCR
-              |
-              v
-             Helm
+
+Local build + Helm
               |
               v
         Kubernetes (kind)
               |
               v
-         ingress-nginx
+         Traefik Gateway API
               |
               v
         Kubernetes Service
@@ -40,7 +39,7 @@ GitHub Actions
           /metrics
               |
               v
-        ServiceMonitor
+        ServiceMonitor (stage 4)
               |
               v
           Prometheus
@@ -57,9 +56,10 @@ GitHub Actions
 - HAProxy
 - Kubernetes
 - kind
-- ingress-nginx
+- Traefik Gateway API
 - Helm
-- Prometheus Operator
+- Prometheus Operator, Alertmanager, Grafana
+- Loki and Grafana Alloy
 - ServiceMonitor
 - GitHub Actions
 - GitHub Container Registry (GHCR)
@@ -78,6 +78,7 @@ GitHub Actions
 ```json
 {
   "environment": "kubernetes",
+  "hostname": "devops-demo-example",
   "message": "Running from Helm",
   "service": "devops-k8s-lab"
 }
@@ -94,7 +95,7 @@ docker build -t devops-k8s-lab .
 Запуск контейнера:
 
 ```bash
-docker run --rm -p 8080:8080 devops-k8s-lab
+docker run --rm -p 127.0.0.1:8080:8080 devops-k8s-lab
 ```
 
 Приложение запускается через Gunicorn от непривилегированного пользователя.
@@ -103,227 +104,407 @@ Docker-образ содержит `HEALTHCHECK`, использующий endpo
 
 ## Docker Compose
 
-Docker Compose используется для демонстрации работы приложения через Nginx и HAProxy.
+Nginx OSS и HAProxy независимо балансируют HTTP между тремя контейнерами
+Flask/Gunicorn. У каждого backend два worker. Все контейнеры приложения
+подключены только к внутренней сети backend. На хост опубликованы два
+loopback-порта прокси. Для запуска нужен современный Docker Compose с
+поддержкой start_interval и --wait (проверено на 5.8.1).
 
 ```text
-              +--> Nginx  :8088 --+
-Client -------|                    +--> Flask / Gunicorn :8080
-              +--> HAProxy :8090 --+
+127.0.0.1:8088 → Nginx   ─┐                ┌─ app-1:8080
+                          ├─ Docker DNS ───┼─ app-2:8080
+127.0.0.1:8090 → HAProxy ─┘   app:8080     └─ app-3:8080
 ```
 
-Запуск:
+Перед запуском убедитесь, что порты свободны. Для другого проекта задайте
+уникальное имя и пару свободных портов через NGINX_PORT и HAPROXY_PORT.
 
 ```bash
-docker compose up -d --build
+export COMPOSE_PROJECT_NAME=devops-demo
+docker compose config -q
+docker compose up -d --build --wait
+docker compose ps
+curl -fsS http://127.0.0.1:8088/
+curl -fsS http://127.0.0.1:8090/
 ```
 
-Проверка через Nginx:
+Масштабирование без перезапуска прокси (от 1 до 16 реплик в этом профиле).
+При обычном запуске без --scale Compose возвращает конфигурацию к трём репликам.
 
 ```bash
-curl http://127.0.0.1:8088/
+docker compose up -d --no-build --pull never --scale app=5 --wait app
+docker compose up -d --no-build --pull never --scale app=3 --wait app
 ```
 
-Проверка через HAProxy:
+HAProxy Stats слушает только 127.0.0.1:8404 **внутри контейнера HAProxy**.
+Порт не публикуется. Секрет не требуется. Просмотр доступен оператору с
+правами Docker exec. Запрос к /stats на порту приложения не открывает статистику.
 
 ```bash
-curl http://127.0.0.1:8090/
+docker compose exec -T haproxy wget -qO- 'http://127.0.0.1:8404/stats;csv'
+docker compose logs --tail 20 nginx haproxy
+docker compose down --timeout 30
 ```
 
-HAProxy Stats:
-
-```text
-http://127.0.0.1:8404/stats
-```
-
-## Kubernetes
-
-Для локального Kubernetes-кластера используется `kind`.
-
-Архитектура кластера:
-
-```text
-devops-lab-control-plane
-devops-lab-worker
-devops-lab-worker2
-```
-
-Создание кластера:
+Проверка с отдельным случайным project name и динамическими локальными
+портами запускает собственный стек и удаляет его контейнеры и сети в конце.
+Она выполняет реальные остановки и пересоздание только своего backend.
 
 ```bash
-kind create cluster \
-  --name devops-lab \
-  --config kind-config.yaml
+python3 -u scripts/compose_audit.py
 ```
 
-Проверка:
+Подробности — [сценарии и результаты этапа 2](docs/audit/stage-2.md).
+Здоровье самих прокси проверяют /nginx-health и /haproxy-health.
+Для доступности приложения проверяйте /ready или / через каждый вход.
+Оба прокси и все реплики работают на одном Docker-хосте.
+
+## Kubernetes и Helm
+
+Изолированный kind-кластер `devops-lab-v2` использует Kubernetes 1.37,
+один control-plane и два worker. Единственный источник манифестов приложения
+находится в `helm/devops-demo`. В `kubernetes/` находятся namespace, edge и RBAC.
+Два Traefik обслуживают Gateway API Standard. Путь запроса проходит через
+127.0.0.1:18081, NodePort 30080, listener 8000 и HTTPRoute с точным путём /.
+Backend указан как ClusterIP Service. Доступ к /metrics через маршрут закрыт.
+
+### Новый кластер
+
+Потребуются Linux amd64, Docker с поддержкой save --platform, kind 0.33,
+kubectl 1.38, Helm 3, Python 3.12 с PyYAML и cryptography, curl, openssl.
+Проверьте свободный порт и запас inotify. При необходимости задайте LAB_PROXY
+для загрузки YAML и получения Traefik через Registry API. Docker использует
+свой сетевой доступ. Для кэшированной amd64-копии kindest/node v1.37.0
+можно задать LAB_NODE_CACHE с локальным именем образа. Скрипт сверяет
+его ID и проверяет digest кэшированных образов компонентов. Скрипт прерывается
+при существующем кластере или файле конфигурации. Не удаляйте действующий
+кластер для запуска проверок.
 
 ```bash
-kubectl get nodes
+export KUBECONFIG="$(mktemp -d)/config"
+bash scripts/k8s/bootstrap.sh
 ```
 
-Приложение использует:
+### Изолированная приёмка
 
-- Deployment с несколькими репликами
-- ClusterIP Service
-- ConfigMap
-- Ingress
-- readinessProbe
-- livenessProbe
-- CPU/memory requests и limits
-
-## Helm
-
-Основной способ развёртывания приложения — Helm chart:
-
-```text
-helm/devops-demo
-```
-
-Установка:
+Для отдельной проверки из корня проекта используйте чистую подоболочку.
+Порт 18082, имя кластера и тег 2.0.0-acceptance зарезервированы для неё.
+Перед запуском убедитесь, что эти ресурсы свободны. Сначала проверьте
+`kind get clusters`, `docker image ls`, `ss -ltn`, `free -h` и
+`cat /proc/sys/fs/inotify/max_user_instances`. На стенде с тремя
+кластерами использовался лимит 512. Скрипт его не меняет.
 
 ```bash
-helm install devops-demo helm/devops-demo \
-  --namespace devops-helm \
-  --create-namespace \
-  --set ingress.host=helm.devops-lab.local
+(
+  set -e
+  export LAB_CLUSTER=devops-lab-v2-acceptance
+  export KUBECONFIG="$(mktemp -d)/config"
+  bash scripts/k8s/bootstrap.sh
+  kubectl get nodes
+  kubectl -n lab-edge get gateway,pods -o wide
+  kubectl top nodes
+  curl --noproxy '*' -fsS -H 'Host: app.lab.test' http://127.0.0.1:18082/
+  python3 -u scripts/k8s/verify.py liveness
+)
 ```
 
-Обновление:
+При холодном старте для первого ответа top может потребоваться интервал
+сбора метрик. Сценарий liveness блокирует Gunicorn workers одной реплики
+на срок до 85 с. Он проверяет событие kubelet, смену контейнера без смены
+UID Pod и возврат в трафик. Сценарий доступен только в кластере приёмки.
+Bootstrap оставляет ресурсы для диагностики и отклоняет повторную установку
+поверх существующего кластера. Для очистки только своего временного кластера
+снова задайте отдельный KUBECONFIG и выполните
+`kind delete cluster --name devops-lab-v2-acceptance`. Удаляйте локальный
+тег приёмки и временные каталоги только если их создал этот запуск.
+
+### Существующий кластер и испытания
 
 ```bash
-helm upgrade devops-demo helm/devops-demo \
-  --namespace devops-helm \
-  --set ingress.host=helm.devops-lab.local
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+test -s "$KUBECONFIG" || exit 1
+kubectl -n devops-v2 get pods,hpa,pdb
+curl --noproxy '*' -H 'Host: app.lab.test' http://127.0.0.1:18081/
+python3 -u scripts/k8s/verify.py security policy gateway deletion readiness rollout drain hpa
 ```
 
-Проверка rollout:
+Запускайте проверки только в выделенной лаборатории без постороннего
+трафика. Имена сценариев можно передавать по одному. Тесты создают
+временных клиентов, удаляют одну реплику, меняют готовность, выполняют
+upgrade/rollback Helm, drain/uncordon и нагружают приложение. Перед drain
+проверьте, что на worker нет сторонних нагрузок или важных emptyDir.
+При прерывании проверьте cordon, /tmp/unready и helm history.
+Проверка gateway сопоставляет точные дельты counter и histogram с hostname.
+Задержки измеряются клиентом через новые HTTP-соединения.
 
-```bash
-kubectl rollout status deployment/devops-demo -n devops-helm
-```
-
-Изменение ConfigMap вызывает rolling update Deployment через checksum annotation.
+PSS Restricted, default-deny и проверяемая Kindnet изоляция дополняют
+защиту контейнеров. Monitoring разрешён только Pod с меткой
+`app.kubernetes.io/name=prometheus` в namespace monitoring. Политики
+ограничивают порт, доступ к путям внутри этого порта зависит от приложения.
+HPA поддерживает 3–6 реплик по CPU, PDB допускает одно добровольное
+вытеснение из трёх. Для Traefik и приложения используется maxSkew 1 с ScheduleAnyway.
+При drain можно сохранить число реплик на одном worker, но после uncordon
+они могут остаться вместе. Строгое требование разных узлов сохранило бы
+разделение ценой Pending при недоступности worker. Для двух Ready Traefik
+на одном узле сценарий rebalance_edge запрашивает одно вытеснение через PDB
+и проверяет фактическое размещение.
+Все узлы делят хост WSL. Сертификаты Metrics Server лабораторные,
+срок leaf 365 дней. Для новых serving CSR используйте процедуру восстановления ниже.
+Результаты и ограничения приведены в [отчёте](docs/audit/stage-3.md).
 
 ## Container Registry
 
-GitHub Actions собирает Docker-образ и публикует его в GitHub Container Registry:
+Целевой registry — `ghcr.io/dkucheryavykh/devops-k8s-lab`. Тег сборки
+содержит полный Git SHA. Workflow не публикует latest. По умолчанию
+приложение в kind остаётся на локальном образе с Never. Для внешнего
+registry Helm требует image.digest. Манифесты из GHCR на данном этапе
+автоматически не применяются.
 
-```text
-ghcr.io/dkucheryavykh/devops-k8s-lab
-```
+### Угрозы и границы доверия
 
-Создаются два варианта тега:
+- Недоверенный PR может изменить Dockerfile и выполнить код. Проверки
+  выполняются на отдельном GitHub-hosted runner с contents read без
+  registry credentials и OIDC. Используется pull_request. Для main
+  нужна защита ветки и обязательное ревью workflow, скриптов и lock-файлов.
+- При подмене исполняемых файлов проверяются SHA-256 инструментов и
+  хеши Python wheels. Actions закреплены по полным SHA. Gitleaks проверяет
+  историю доступных refs и HEAD, включая merge PR, затем рабочее дерево.
+  Диагностика находок подавлена. Для расследования используйте локально
+  `gitleaks git --redact=100 --log-opts="--all HEAD" .` и ротируйте утечки.
+- Образ linux/amd64 собирается один раз. Smoke и Trivy используют один
+  OCI-архив. Проверяются digest и размеры манифеста, конфигурации и слоёв.
+  В publish передаются архив и отдельно digest через needs. Повторной
+  сборки нет. До и после копирования regctl сверяет digest.
+- Доверие к источнику требует проверки подписи и provenance. Публикация
+  и подпись не атомарны. Если подпись не удалась, не используйте образ.
+  Для закрытых репозиториев проверьте доступность GitHub attestations
+  и допустимость публикации сведений о подписи в публичном журнале
+  Sigstore. Перед первым запуском убедитесь, что пакет GHCR доступен
+  GITHUB_TOKEN репозитория, включая чтение манифестов и создание пакета.
 
-```text
-latest
-<git-commit-sha>
-```
+### Политика блокировки
 
-Helm использует образ непосредственно из GHCR:
+Любая находка Gitleaks или pip-audit блокирует CI. Для Dockerfile и
+Kubernetes блокируются HIGH и CRITICAL. Для CVE Trivy блокируются все
+CRITICAL и HIGH с доступной исправленной версией. HIGH без исправления
+остаются в полном отчёте. Для локальной лаборатории они требуют ручного
+анализа применимости перед продвижением, поскольку обновить пакет пока
+нельзя. При появлении исправления проверка станет блокирующей.
+MEDIUM, LOW и UNKNOWN также сохраняются. Это политика лаборатории,
+для production нужен отдельный анализ риска. Ошибки сканеров, загрузки
+базы, возраст базы более 48 часов и отсутствие ожидаемых результатов
+прерывают проверку. Проверяйте повторно после обновления базы.
 
-```yaml
-image:
-  repository: ghcr.io/dkucheryavykh/devops-k8s-lab
-  tag: latest
-  pullPolicy: Always
-```
+### Проверка образа и выпуск
 
-## Ingress
-
-Для маршрутизации HTTP-трафика используется ingress-nginx.
-
-Путь запроса:
-
-```text
-Client
-  |
-  v
-kind :8080
-  |
-  v
-ingress-nginx
-  |
-  v
-Ingress
-  |
-  v
-ClusterIP Service
-  |
-  v
-Application Pods
-```
-
-Проверка:
+После установки release-инструментов из корня проекта подставьте
+доверенные значения digest и полного commit SHA. Для закрытого пакета
+нужны права чтения. Не выводите токены в терминал.
 
 ```bash
-curl -H "Host: helm.devops-lab.local" \
-  http://127.0.0.1:8080/
+tools=$(mktemp -d)
+bash scripts/ci/tools.sh "$tools" scripts/ci/release.lock
+export PATH="$tools:$PATH"
+image=ghcr.io/dkucheryavykh/devops-k8s-lab
+repo=DKucheryavykh/devops-k8s-lab
+: "${digest:?set expected sha256 digest}" "${sha:?set expected Git SHA}"
+bash scripts/ci/verify-image.sh "$digest"
+gh attestation verify "oci://$image@$digest" --repo "$repo" \
+  --source-digest "$sha" --source-ref refs/heads/main \
+  --signer-workflow "$repo/.github/workflows/ci.yml"
+helm template devops-demo helm/devops-demo -n devops-v2 \
+  --set-string image.repository="$image" --set-string image.digest="$digest" \
+  --set image.pullPolicy=IfNotPresent
 ```
 
-## Monitoring
+Cosign требует issuer `https://token.actions.githubusercontent.com`
+и identity `https://github.com/DKucheryavykh/devops-k8s-lab/.github/workflows/ci.yml@refs/heads/main`.
+Сверяйте metadata.component.hashes в sbom.cdx.json с digest манифеста.
+SBOM сохраняется в CI, отдельной подписи SBOM нет.
+Для выпуска из текущего main после успешного publish выберите Run workflow
+с версией вида v1.2.3. Job release проверит подпись и provenance, присвоит
+новый тег тому же digest и проверит его. Существующая версия отклоняется.
+Для отката выберите проверенный прежний digest. При повторе только publish
+архив выбирается по ID из успешного validate. Если архив уже истёк,
+повторите весь workflow. Для первого выпуска допустим только ответ
+404 на запрос отсутствующего манифеста. Сетевые ошибки и отказ в доступе
+останавливают публикацию. При другом digest
+того же SHA не перезаписывайте тег.
 
-Мониторинг построен на Prometheus Operator.
+## Observability
 
-```text
-Prometheus
-    |
-    v
-ServiceMonitor
-    |
-    v
-Kubernetes Service
-    |
-    +--> Pod 1 /metrics
-    +--> Pod 2 /metrics
-    +--> Pod 3 /metrics
+Только для действующего `devops-lab-v2` из этапа 3. Нужны Python 3.12,
+Linux amd64, Helm 3, kind, Docker, kubectl, curl и openssl. Проверьте
+ресурсы WSL, доступ к реестрам и наличие StorageClass standard. При
+необходимости задайте LAB_PROXY в окружении текущей оболочки. Не сохраняйте
+его значение в репозитории. Запуск из корня проекта:
+
+```bash
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+test -s "$KUBECONFIG" || exit 1
+kubectl get nodes
+kubectl top nodes
+bash monitoring/scripts/install.sh
 ```
 
-ServiceMonitor обнаруживает приложение по Kubernetes labels.
+Установщик собирает образ `2.0.0-obs`, проверяет digest из
+`monitoring/images.lock` и импортирует linux/amd64 в containerd узлов.
+Затем обновляет приложение и Traefik и вызывает `monitoring/scripts/stack.sh`.
+Последний можно запускать отдельно для повторного применения Helm values,
+JSON дашбордов, ServiceMonitor, правил и манифестов с уже загруженными
+образами. При изменении кода используйте новый тег и обновите ссылки на него.
+Изменения файлов конфигурации Loki и Alloy требуют перезапуска соответствующего
+Deployment. Не перезапускайте их одновременно без необходимости.
 
-Приложение экспортирует метрики:
+| Компонент | Назначение |
+|---|---|
+| kube-prometheus-stack 96.9.1 | Operator, Prometheus, Alertmanager, Grafana, node-exporter, kube-state-metrics |
+| Metrics Server | CPU для существующего HPA, без второго экземпляра |
+| Loki 3.7.11 | Одиночный процесс, TSDB v13, файловое хранилище на PVC |
+| Alloy v1.23.0 | Чтение pods/log через API в devops-v2 и lab-edge, фильтрация HTTP-событий |
+| lab-receiver | Локальный HTTP-получатель уведомлений, без внешних интеграций |
 
-```text
-app_requests_total
-app_uptime_seconds
+Все интерфейсы доступны через ClusterIP. Для локального доступа откройте
+нужный туннель в отдельном терминале с выделенным KUBECONFIG:
+
+```bash
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/monitoring-grafana 3000:80
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/lab-prometheus 9090:9090
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/lab-alertmanager 9093:9093
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/loki 3100:3100
 ```
 
-Prometheus собирает метрики отдельно с каждой реплики приложения.
+Учётная запись Grafana admin использует автоматически созданный Secret
+`monitoring/lab-grafana-admin`, ключ `admin-password`. Не включайте его
+в отчёты и вывод CI. Для автоматической проверки скрипт читает его в память.
+В папке Lab автоматически появляются Kubernetes Overview, Application
+Reliability, Gateway & Traefik, HPA & Autoscaling и Centralized Logging.
+Дашборды хранятся в `monitoring/dashboards/`, обе datasource в values.yaml.
+Фильтры namespace и pod применяются к рядам соответствующей детализации.
+Для панелей latency нужен трафик в последние 5 минут. Пример поиска в Loki:
+
+```logql
+{job="lab-http", namespace="devops-v2"} | json | status="404" | severity="warn"
+```
+
+Проверка состояния не меняет кластер. Для прямых запросов используются
+краткоживущие туннели только на loopback:
+
+```bash
+python3 -u monitoring/scripts/check.py status
+```
+
+Остальные сценарии запускайте по одному в согласованное окно, без посторонних
+запросов. Используйте `python3 -u monitoring/scripts/check.py ИМЯ`.
+
+| Имя | Действие |
+|---|---|
+| metrics | 120 GET / через Gateway, точные дельты, квантили по бакетам |
+| policies | Два временных клиента, allow/deny для приложения и Traefik |
+| logs | Тестовые HTTP 200 и 404, проверка фильтрации в Loki |
+| dashboards | Сверка JSON через Grafana API и запросов в обоих источниках после сбора данных |
+| alert | **Временная недоступность приложения**. Снимает готовность всех реплик до firing, восстанавливает в finally, проверяет resolved |
+| scale | Временно меняет нижнюю границу HPA с 3 до 4, возвращает 3 и сверяет обе серии Grafana |
+| persist | Удаляет один Pod Prometheus. Во время восстановления есть перерыв в сборе метрик |
+
+После прерывания проверьте отсутствие `/tmp/unready` на репликах приложения,
+minReplicas=3 и состояние Prometheus. Не удаляйте PVC при перезапуске.
+Хранение local-path привязывает данные к узлу kind. Удаление кластера
+может уничтожить историю. Подробности, ограничения и результаты приведены
+в [отчёте этапа 4](docs/audit/stage-4.md).
+
+### Восстановление после перезапуска WSL
+
+Запускайте из корня проекта после старта Docker. Если отдельный kubeconfig
+отсутствует, сначала проверьте `kind get clusters` и наличие devops-lab-v2.
+Только для первого создания файла выполните в отдельной оболочке
+`(umask 077 && mkdir -p "$HOME/.kube" && set -C && kind get kubeconfig --name devops-lab-v2 > "$HOME/.kube/devops-lab-v2.yaml")`.
+Не перезаписывайте существующий файл без проверки адреса API.
+
+```bash
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+docker ps -a --filter label=io.x-k8s.kind.cluster=devops-lab-v2
+cat /proc/sys/fs/inotify/max_user_instances
+timeout -k 10 540 python3 -Bu monitoring/scripts/recover.py --wait 360
+python3 -Bu monitoring/scripts/verify_panels.py
+```
+
+Ожидаются три работающих контейнера узлов и PASS v2. При меньшем лимите
+inotify, чем проверенные 512, проверьте логи kube-proxy на fsnotify.
+Скрипт не меняет sysctl. По умолчанию он проверяет состояние, создаёт
+локальные туннели и отправляет три GET / за проход. Бюджет повторов включает
+preflight. Внешний timeout ограничивает и последнюю попытку.
+
+Если появились Pending, выполните `kubectl --context kind-devops-lab-v2 get csr`.
+Для каждого имени проверьте describe csr и декодированный запрос
+(`kubectl get csr "$name" -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -verify -text`).
+Сверьте kubelet-serving, system:node, имя и IP узла в Docker и Kubernetes.
+Только после проверки всей группы выполните
+`timeout -k 10 540 python3 -Bu monitoring/scripts/recover.py --wait 360 --approve-serving CSR_NAME`,
+заменив CSR_NAME списком проверенных имён через пробел. Нужны cryptography
+и PyYAML. При изменении группы проверьте её заново. Не пересоздавайте
+кластер и PVC для устранения ошибок старта.
+
+[Разбор инцидента](docs/audit/stage-4-recovery.md) и
+[итоговая сверка Grafana и HPA](docs/audit/stage-4-final.md).
 
 ## CI/CD
 
-Pipeline реализован с помощью GitHub Actions:
-
 ```text
-Push / Pull Request
-        |
-        v
-     Checkout
-        |
-        v
-Python syntax validation
-        |
-        v
-Docker Compose validation
-        |
-        v
-     Helm lint
-        |
-        v
-   Helm template
-        |
-        v
-  Docker Buildx
-        |
-        v
-   Build image
-        |
-        v
-   Push to GHCR
+PR → main / push → main или feature/devops-lab-v2
+  └─ validate (35 мин, contents read)
+       ├─ Gitleaks → pip check → Ruff → pytest + branch coverage ≥ 90%
+       ├─ Compose → Helm → Kubeconform с CRD
+       ├─ Promtool → Actionlint → pip-audit → Buildx → smoke → Trivy → SBOM
+       └─ только успешный push в main исходного репозитория
+            └─ publish (15 мин) → GHCR → Cosign OIDC → provenance
 ```
 
-При `push` в `main` Docker-образ автоматически собирается и публикуется в GHCR.
+Запуск из корня на Linux x86_64 с CPython 3.12, Docker Compose и Buildx.
+Понадобится доступ к PyPI, GitHub, get.helm.sh и raw.githubusercontent.com.
+При SOCKS5 установите PySocks в созданный venv до обращения pip к сети.
 
-Для авторизации используется встроенный `GITHUB_TOKEN`, поэтому отдельный registry password в репозитории не хранится.
+```bash
+ci_dir=$(mktemp -d)
+python3 -m venv "$ci_dir/venv"
+source "$ci_dir/venv/bin/activate"
+python -m pip install --require-hashes -r requirements-ci.txt
+bash scripts/ci/tools.sh "$ci_dir/tools"
+export PATH="$ci_dir/tools:$PATH"
+bash scripts/ci/validate.sh
+bash scripts/ci/tools.sh "$ci_dir/tools" scripts/ci/security.lock
+bash scripts/ci/secrets.sh
+python -m venv "$ci_dir/audit"
+"$ci_dir/audit/bin/pip" install --require-hashes -r scripts/ci/audit.txt
+PATH="$ci_dir/audit/bin:$PATH" bash scripts/ci/audit.sh "$ci_dir/reports/deps"
+docker buildx build --no-cache --platform linux/amd64 --provenance=false --sbom=false \
+  -t "lab-ci:$(git rev-parse HEAD)" --output "type=oci,dest=$ci_dir/image.tar" .
+bash scripts/ci/smoke.sh "$ci_dir/image.tar" "$ci_dir/work"
+bash scripts/ci/scan.sh "$ci_dir/work/layout" "$ci_dir/reports"
+```
+
+Для SOCKS5 установите PySocks также в audit-venv из проверенного wheel.
+Buildx должен поддерживать экспорт OCI, Docker — его загрузку. При ошибке
+остановитесь. В CI обёртки Buildx отключены для SBOM и provenance,
+поскольку CycloneDX формируется Trivy по итоговому образу, а происхождение
+подтверждает actions/attest для проверенного digest. Сроки хранения
+security-отчётов и архива main составляют 14 дней и 1 день соответственно.
+[Результаты DevSecOps](docs/audit/stage-5-2.md).
+
+Отчёт coverage выводится в терминал и GitHub Step Summary. Измеряется код
+Flask. Тесты Gunicorn и восстановления входят в pytest. При ошибке любой
+проверки публикация блокируется. Для форматирования выполните
+`ruff format app tests scripts monitoring/scripts`. Проверка схем охватывает
+рендер приложения, kubernetes/*.yaml и манифесты monitoring. Helm values
+и kind-config не являются объектами Kubernetes. Проверка схем не заменяет
+admission на сервере. Для изолированной проверки правил используйте
+`bash scripts/ci/rules.sh`. Ожидания находятся в tests/prometheus.
+
+Все Actions закреплены по SHA. Dependabot проверяет версии еженедельно.
+При обновлении Python-зависимостей перепроверьте хеши wheels для Linux amd64.
+Для обновления CLI сверяйте версии и контрольные суммы scripts/ci/tools.lock
+с релизами разработчиков. Для схем обновляйте ревизии в scripts/ci/schema.sh.
+[Матрица локальных проверок](docs/audit/stage-5-1.md).
 
 ## Repository Structure
 
@@ -341,6 +522,9 @@ devops-k8s-lab/
 │   └── devops-demo/
 ├── kubernetes/
 ├── monitoring/
+│   ├── dashboards/
+│   ├── scripts/
+│   ├── values.yaml
 │   └── servicemonitor.yaml
 ├── nginx/
 │   └── nginx.conf
@@ -352,6 +536,6 @@ devops-k8s-lab/
 
 ## What This Project Demonstrates
 
-Проект демонстрирует практическую работу с Docker, reverse proxy, Kubernetes, Helm, Ingress, health/readiness probes, rolling updates, Prometheus monitoring, GitHub Actions и GitHub Container Registry.
+Проект демонстрирует практическую работу с Docker, reverse proxy, Kubernetes, Helm, Gateway API, health/readiness probes, rolling updates, Prometheus monitoring, GitHub Actions и GitHub Container Registry.
 
 Проект создан как практическая DevOps-лаборатория и portfolio project.

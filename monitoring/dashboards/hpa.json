@@ -1,0 +1,311 @@
+{
+  "uid": "lab-hpa",
+  "title": "HPA & Autoscaling",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "15s",
+  "timezone": "browser",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "tags": [
+    "devops-lab"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "lab-prom"
+        },
+        "definition": "label_values(kube_pod_info, namespace)",
+        "query": {
+          "query": "label_values(kube_pod_info, namespace)",
+          "refId": "varnamespace"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "devops-v2",
+          "value": "devops-v2"
+        }
+      },
+      {
+        "name": "pod",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "lab-prom"
+        },
+        "definition": "label_values(kube_pod_info{namespace=~\"$namespace\"}, pod)",
+        "query": {
+          "query": "label_values(kube_pod_info{namespace=~\"$namespace\"}, pod)",
+          "refId": "varpod"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Replicas · current and desired",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 9,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prom"
+          },
+          "expr": "max by(__name__,namespace,horizontalpodautoscaler) ({__name__=~\"kube_horizontalpodautoscaler_status_(current|desired)_replicas\",namespace=~\"$namespace\"})",
+          "legendFormat": "{{namespace}} / {{horizontalpodautoscaler}} {{__name__}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Ready replicas",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 9,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prom"
+          },
+          "expr": "max by(namespace,deployment) (kube_deployment_status_replicas_ready{namespace=~\"$namespace\"})",
+          "legendFormat": "{{namespace}} / {{deployment}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Pod CPU / requests",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 9,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prom"
+          },
+          "expr": "sum by(namespace,pod) (max by(namespace,pod,container,cpu) (rate(container_cpu_usage_seconds_total{namespace=~\"$namespace\",pod=~\"$pod\",job=\"kubelet\",metrics_path=\"/metrics/cadvisor\",container!=\"\",container!=\"POD\"}[5m]))) / on(namespace,pod) (sum by(namespace,pod) (max by(namespace,pod,container) (kube_pod_container_resource_requests{namespace=~\"$namespace\",pod=~\"$pod\",resource=\"cpu\",unit=\"core\"})) > 0)",
+          "legendFormat": "{{namespace}} / {{pod}}",
+          "range": true
+        }
+      ],
+      "description": "Per-pod cAdvisor CPU rate over 5m divided by requested CPU. Excludes missing or zero requests. Values above 100% are possible."
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "HPA limits",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prom"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 9,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prom"
+          },
+          "expr": "max by(__name__,namespace,horizontalpodautoscaler) ({__name__=~\"kube_horizontalpodautoscaler_spec_(min|max)_replicas\",namespace=~\"$namespace\"})",
+          "legendFormat": "{{namespace}} / {{horizontalpodautoscaler}} {{__name__}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "HPA CPU utilization vs target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lab-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*spec_target_metric$"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lab-prom"
+          },
+          "expr": "max by(__name__,namespace,horizontalpodautoscaler) ({__name__=~\"kube_horizontalpodautoscaler_(spec|status)_target_metric\",namespace=~\"$namespace\",metric_name=\"cpu\",metric_target_type=\"utilization\"})",
+          "legendFormat": "{{horizontalpodautoscaler}} {{__name__}}",
+          "range": true
+        }
+      ],
+      "description": "HPA-wide utilization and target reported by kube-state-metrics. The pod filter applies only to the per-pod chart."
+    }
+  ]
+}

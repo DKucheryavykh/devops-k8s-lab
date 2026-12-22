@@ -1,78 +1,172 @@
 name: CI
-
 on:
   push:
-    branches:
-      - main
+    branches: [main, feature/devops-lab-v2]
   pull_request:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Promote the signed image of the current main commit (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   IMAGE_NAME: ghcr.io/dkucheryavykh/devops-k8s-lab
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
-
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.scan.outputs.digest }}
+      archive: ${{ steps.archive.outputs.artifact-id }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          python-version: "3.12"
-
-      - name: Install Python dependencies
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install security tools
         run: |
-          python -m pip install --upgrade pip
-          pip install -r app/requirements.txt
-
-      - name: Validate Python syntax
+          bash scripts/ci/tools.sh "$RUNNER_TEMP/security" scripts/ci/security.lock
+          echo "$RUNNER_TEMP/security" >> "$GITHUB_PATH"
+      - run: bash scripts/ci/secrets.sh
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
         run: |
-          python -m py_compile app/app.py
-
-      - name: Validate Docker Compose
+          python -m pip install --require-hashes -r requirements-ci.txt
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install --require-hashes -r scripts/ci/audit.txt
+          bash scripts/ci/tools.sh "$RUNNER_TEMP/ci-tools"
+          echo "$RUNNER_TEMP/ci-tools" >> "$GITHUB_PATH"
+      - run: bash scripts/ci/validate.sh
+      - name: Audit every Python lock
+        run: PATH="$RUNNER_TEMP/audit/bin:$PATH" bash scripts/ci/audit.sh "$RUNNER_TEMP/reports/deps"
+      - uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.2
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Build one OCI archive
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: lab-ci:${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=validate
+          cache-to: type=gha,scope=validate,mode=max
+      - name: Smoke, Trivy and CycloneDX
+        id: scan
         run: |
-          docker compose config
+          bash scripts/ci/smoke.sh "$RUNNER_TEMP/image.tar" "$RUNNER_TEMP/work"
+          bash scripts/ci/scan.sh "$RUNNER_TEMP/work/layout" "$RUNNER_TEMP/reports"
+          echo "digest=$(cat "$RUNNER_TEMP/work/digest")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && !cancelled()
+        with:
+          name: security-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports
+          retention-days: 14
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: archive
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
-      - name: Install Helm
-        uses: azure/setup-helm@v4
-
-      - name: Helm lint
+  publish:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'DKucheryavykh/devops-k8s-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      EXPECTED: ${{ needs.validate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the exact validated artifact
+        env:
+          ARCHIVE: ${{ needs.validate.outputs.archive }}
         run: |
-          helm lint helm/devops-demo
-
-      - name: Render Helm templates
+          [[ "$ARCHIVE" =~ ^[0-9]+$ && "$EXPECTED" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validate.outputs.archive }}
+          path: ${{ runner.temp }}/verified
+          merge-multiple: true
+      - name: Install release tools
         run: |
-          helm template devops-demo helm/devops-demo \
-            --namespace devops-helm \
-            --set ingress.host=helm.devops-lab.local \
-            > /tmp/rendered.yaml
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push'
-        uses: docker/login-action@v3
+          bash scripts/ci/tools.sh "$RUNNER_TEMP/security" scripts/ci/release.lock
+          echo "$RUNNER_TEMP/security" >> "$GITHUB_PATH"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build Docker image
-        uses: docker/build-push-action@v6
+      - run: bash scripts/ci/publish.sh "$RUNNER_TEMP/verified/image.tar"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          context: .
-          push: ${{ github.event_name == 'push' }}
-          tags: |
-            ${{ env.IMAGE_NAME }}:latest
-            ${{ env.IMAGE_NAME }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.EXPECTED }}
+          push-to-registry: true
+          create-storage-record: false
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'DKucheryavykh/devops-k8s-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash scripts/ci/tools.sh "$RUNNER_TEMP/security" scripts/ci/release.lock
+          echo "$RUNNER_TEMP/security" >> "$GITHUB_PATH"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote existing signed SHA
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
+          digest=$(regctl image digest "$IMAGE_NAME:$GITHUB_SHA")
+          bash scripts/ci/verify-image.sh "$digest"
+          gh attestation verify "oci://$IMAGE_NAME@$digest" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+          tags=$(regctl tag ls "$IMAGE_NAME")
+          if grep -Fxq "$VERSION" <<<"$tags"; then exit 1; fi
+          regctl image copy "$IMAGE_NAME@$digest" "$IMAGE_NAME:$VERSION"
+          test "$(regctl image digest "$IMAGE_NAME:$VERSION")" = "$digest"

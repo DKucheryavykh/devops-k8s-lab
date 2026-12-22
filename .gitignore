@@ -6,3 +6,20 @@ venv/
 .idea/
 .vscode/
 *.log
+
+# Local credentials and build outputs
+.env.*
+!.env.example
+.kube/
+kubeconfig
+kubeconfig.*
+*.kubeconfig
+*.key
+*.pem
+*.p12
+*.pfx
+*.tar
+*.tar.gz
+*report.md
+.coverage*
+reports/

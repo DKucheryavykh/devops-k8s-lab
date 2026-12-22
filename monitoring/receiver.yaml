@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: Service
+metadata: {name: lab-receiver, namespace: monitoring}
+spec:
+  selector: {app: lab-receiver}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: lab-receiver, namespace: monitoring}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: lab-receiver}}
+  template:
+    metadata: {labels: {app: lab-receiver}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: sink
+          image: devops-lab-v2-app:2.0.0-obs
+          imagePullPolicy: Never
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 5m, memory: 24Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          readinessProbe: {tcpSocket: {port: 8080}}
+          command:
+            - python
+            - -u
+            - -c
+            - |
+              import json, re
+              from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+              class Receiver(BaseHTTPRequestHandler):
+                  def log_message(self, *args): pass
+                  def do_POST(self):
+                      if self.path not in ('/urgent','/lab'):
+                          return self.send_error(404)
+                      size = int(self.headers.get('Content-Length', 0))
+                      if not 0 < size <= 1048576:
+                          return self.send_error(413)
+                      for a in json.loads(self.rfile.read(size))['alerts']:
+                          name = a['labels']['alertname']
+                          if re.fullmatch('[A-Za-z]{1,64}',name) and a['status'] in ('firing','resolved'):
+                              print(json.dumps(dict(route=self.path,alert=name,status=a['status'])))
+                      self.send_response(204)
+                      self.end_headers()
+              ThreadingHTTPServer(('0.0.0.0',8080),Receiver).serve_forever()
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: receiver, namespace: monitoring}
+spec:
+  podSelector: {matchLabels: {app: lab-receiver}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: alertmanager}}
+      ports: [{port: 8080}]

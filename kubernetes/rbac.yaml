@@ -1,0 +1,84 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lab-gateway-global}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list, watch]
+  - apiGroups: [certificates.k8s.io]
+    resources: [clustertrustbundles]
+    verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses]
+    verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses/status]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: lab-gateway-global}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lab-gateway-global}
+subjects:
+  - {kind: ServiceAccount, name: traefik-controller, namespace: lab-edge}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lab-gateway-local}
+rules:
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes, grpcroutes, tcproutes, tlsroutes, referencegrants, backendtlspolicies, listenersets]
+    verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways/status, httproutes/status, grpcroutes/status, tcproutes/status, tlsroutes/status, backendtlspolicies/status, listenersets/status]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-gateway-local, namespace: lab-edge}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lab-gateway-local}
+subjects:
+  - {kind: ServiceAccount, name: traefik-controller, namespace: lab-edge}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-gateway-local, namespace: devops-v2}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lab-gateway-local}
+subjects:
+  - {kind: ServiceAccount, name: traefik-controller, namespace: lab-edge}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: lab-gateway-secrets, namespace: lab-edge}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-gateway-secrets, namespace: lab-edge}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lab-gateway-secrets}
+subjects:
+  - {kind: ServiceAccount, name: traefik-controller, namespace: lab-edge}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: lab-gateway-secrets, namespace: devops-v2}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-gateway-secrets, namespace: devops-v2}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lab-gateway-secrets}
+subjects:
+  - {kind: ServiceAccount, name: traefik-controller, namespace: lab-edge}

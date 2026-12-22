@@ -1,0 +1,108 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: lab-loki, namespace: monitoring}
+data:
+  loki.yaml: |
+    auth_enabled: false
+    analytics:
+      reporting_enabled: false
+    server:
+      http_listen_port: 3100
+    common:
+      instance_addr: 127.0.0.1
+      path_prefix: /data
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+      storage:
+        filesystem:
+          chunks_directory: /data/chunks
+          rules_directory: /data/rules
+    schema_config:
+      configs:
+        - from: "2024-01-01"
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index: {prefix: index_, period: 24h}
+    limits_config:
+      retention_period: 48h
+      ingestion_rate_mb: 2
+      ingestion_burst_size_mb: 4
+      max_query_parallelism: 2
+      tsdb_max_query_parallelism: 2
+    compactor:
+      working_directory: /data/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+      retention_delete_worker_count: 2
+    querier:
+      max_concurrent: 2
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: loki-data, namespace: monitoring}
+spec:
+  storageClassName: standard
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 3Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: loki, namespace: monitoring, labels: {observability: logs}}
+spec:
+  selector: {app: lab-loki}
+  ports: [{port: 3100, name: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loki, namespace: monitoring}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: lab-loki}}
+  template:
+    metadata: {labels: {app: lab-loki}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: loki
+          image: docker.io/grafana/loki:3.7.11
+          args: [-config.file=/etc/lab/loki.yaml, -target=all]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /ready, port: 3100}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 750m, memory: 768Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/lab}
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: lab-loki}}
+        - {name: data, persistentVolumeClaim: {claimName: loki-data}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loki-private, namespace: monitoring}
+spec:
+  podSelector: {matchLabels: {app: lab-loki}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+        - podSelector: {matchLabels: {app: lab-alloy}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
+      ports: [{port: 3100}]

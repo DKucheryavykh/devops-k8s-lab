@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!app/
+app/*
+!app/requirements.txt
+!app/app.py
+!app/gunicorn.conf.py
