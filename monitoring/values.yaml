@@ -1,0 +1,120 @@
+fullnameOverride: lab
+defaultRules:
+  create: false
+# kind exposes these endpoints only on the node loopback interfaces.
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeEtcd: {enabled: false}
+kubeProxy: {enabled: false}
+kubelet:
+  serviceMonitor:
+    tlsConfig:
+      insecureSkipVerify: false
+      ca:
+        configMap: {name: kube-root-ca.crt, key: ca.crt}
+prometheusOperator:
+  admissionWebhooks: {enabled: true}
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+  prometheusConfigReloader:
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {cpu: 200m, memory: 128Mi}
+prometheus:
+  prometheusSpec:
+    retention: 3d
+    retentionSize: 3GB
+    scrapeInterval: 30s
+    evaluationInterval: 15s
+    resources:
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {cpu: 1500m, memory: 2Gi}
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: standard
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 5Gi}}
+alertmanager:
+  config:
+    route:
+      group_by: [alertname, namespace]
+      group_wait: 5s
+      group_interval: 15s
+      repeat_interval: 4h
+      receiver: lab
+      routes:
+        - receiver: urgent
+          matchers: ['severity="critical"']
+          group_wait: 1s
+    receivers:
+      - name: lab
+        webhook_configs:
+          - url: http://lab-receiver.monitoring.svc:8080/lab
+            send_resolved: true
+      - name: urgent
+        webhook_configs:
+          - url: http://lab-receiver.monitoring.svc:8080/urgent
+            send_resolved: true
+  alertmanagerSpec:
+    retention: 48h
+    resources:
+      requests: {cpu: 25m, memory: 64Mi}
+      limits: {cpu: 300m, memory: 256Mi}
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: standard
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 1Gi}}
+prometheus-node-exporter:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 300m, memory: 128Mi}
+kube-state-metrics:
+  resources:
+    requests: {cpu: 30m, memory: 96Mi}
+    limits: {cpu: 400m, memory: 256Mi}
+grafana:
+  defaultDashboardsEnabled: false
+  testFramework: {enabled: false}
+  initChownData: {enabled: false}
+  admin:
+    existingSecret: lab-grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  sidecar:
+    dashboards: {enabled: false}
+    datasources: {enabled: false}
+  persistence:
+    enabled: true
+    storageClassName: standard
+    size: 1Gi
+  deploymentStrategy: {type: Recreate}
+  resources:
+    requests: {cpu: 100m, memory: 320Mi}
+    limits: {cpu: 800m, memory: 640Mi}
+  grafana.ini:
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+      check_for_plugin_updates: false
+    plugins:
+      preinstall_disabled: true
+  datasources:
+    lab.yaml:
+      apiVersion: 1
+      datasources:
+        - {name: Prometheus, uid: lab-prom, type: prometheus, access: proxy, url: 'http://lab-prometheus:9090', isDefault: true, editable: false}
+        - {name: Loki, uid: lab-loki, type: loki, access: proxy, url: 'http://loki:3100', editable: false}
+  dashboardProviders:
+    providers.yaml:
+      apiVersion: 1
+      providers:
+        - name: lab
+          folder: Lab
+          type: file
+          updateIntervalSeconds: 15
+          options: {path: /var/lib/grafana/dashboards/lab}
+  dashboardsConfigMaps: {lab: lab-dashboards}

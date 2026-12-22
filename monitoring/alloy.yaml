@@ -1,0 +1,157 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: lab-alloy, namespace: monitoring}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: lab-log-reader}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-log-reader, namespace: devops-v2}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lab-log-reader}
+subjects:
+  - {kind: ServiceAccount, name: lab-alloy, namespace: monitoring}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lab-log-reader, namespace: lab-edge}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lab-log-reader}
+subjects:
+  - {kind: ServiceAccount, name: lab-alloy, namespace: monitoring}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: lab-alloy, namespace: monitoring}
+data:
+  config.alloy: |
+    discovery.kubernetes "pods" {
+      role = "pod"
+      namespaces {
+        names = ["devops-v2", "lab-edge"]
+      }
+    }
+    discovery.relabel "http" {
+      targets = discovery.kubernetes.pods.targets
+      rule {
+        source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+        regex = "devops-v2;app|lab-edge;traefik"
+        action = "keep"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label = "namespace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label = "pod"
+      }
+      rule {
+        target_label = "job"
+        replacement = "lab-http"
+      }
+    }
+    loki.source.kubernetes "http" {
+      targets = discovery.relabel.http.output
+      forward_to = [loki.process.safe.receiver]
+    }
+    loki.process "safe" {
+      stage.json {
+        expressions = { code = "status || DownstreamStatus" }
+        drop_malformed = true
+      }
+      stage.template {
+        source = "safe"
+        template = `{"pod":"{{ .pod }}","status":"{{ .code }}","severity":"{{ if ge (printf "%v" .code) "500" }}error{{ else if ge (printf "%v" .code) "400" }}warn{{ else }}info{{ end }}"}`
+      }
+      stage.output {
+        source = "safe"
+      }
+      stage.match {
+        selector = `{job="lab-http"} !~ "^\\{\"pod\":\"[a-z0-9.-]+\",\"status\":\"[1-5][0-9]{2}\",\"severity\":\"(info|warn|error)\"\\}$"`
+        action = "drop"
+      }
+      stage.label_keep {
+        values = ["job", "namespace"]
+      }
+      forward_to = [loki.write.local.receiver]
+    }
+    loki.write "local" {
+      endpoint {
+        url = "http://loki.monitoring.svc:3100/loki/api/v1/push"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: alloy, namespace: monitoring}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: lab-alloy}}
+  template:
+    metadata: {labels: {app: lab-alloy}}
+    spec:
+      serviceAccountName: lab-alloy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: alloy
+          image: docker.io/grafana/alloy:v1.23.0
+          args: [run, --disable-reporting, --storage.path=/tmp/alloy, "--server.http.listen-addr=0.0.0.0:12345", /etc/lab/config.alloy]
+          env: [{name: GOMEMLIMIT, value: 320MiB}]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: 12345}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 400m, memory: 384Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/lab}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: lab-alloy}}
+        - {name: tmp, emptyDir: {sizeLimit: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: alloy, namespace: monitoring, labels: {observability: logs}}
+spec:
+  selector: {app: lab-alloy}
+  ports: [{name: http, port: 12345}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: alloy-private, namespace: monitoring}
+spec:
+  podSelector: {matchLabels: {app: lab-alloy}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+      ports: [{port: 12345}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: logging
+  namespace: monitoring
+  labels: {release: monitoring}
+spec:
+  selector: {matchLabels: {observability: logs}}
+  endpoints:
+    - {port: http, path: /metrics, interval: 30s}

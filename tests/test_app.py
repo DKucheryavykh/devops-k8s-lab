@@ -99,3 +99,16 @@ def test_readiness_withdrawal(client, monkeypatch, tmp_path):
     assert client.get("/").status_code == 200
     marker.unlink()
     assert client.get("/ready").status_code == 200
+
+
+def test_safe_access_event(client, capsys):
+    import json
+
+    client.get("/sensitive-url?key=private-query", headers={"Authorization": "private-header"})
+    raw = capsys.readouterr().out
+    data = json.loads(raw)
+    assert data["status"] == 404 and data["severity"] == "warn"
+    assert data["route"] == "unmatched"
+    assert not any(part in raw for part in ("sensitive-url", "private-query", "private-header"))
+    client.get("/metrics")
+    assert not capsys.readouterr().out

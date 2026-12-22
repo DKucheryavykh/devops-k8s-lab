@@ -8,7 +8,7 @@ bind = "0.0.0.0:8080"
 workers = 2
 preload_app = False
 control_socket_disable = True
-accesslog = "-"
+accesslog = None  # Flask emits sanitized JSON access events.
 graceful_timeout = 20
 worker_tmp_dir = "/tmp"
 

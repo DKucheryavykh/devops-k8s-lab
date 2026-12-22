@@ -25,7 +25,7 @@ def kubectl(*args, data=None):
     )
 
 
-def approve_serving():
+def approve_serving(reviewed=None, docker_ips=None):
     nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
     expected = {
         CLUSTER + suffix for suffix in ("-control-plane", "-worker", "-worker2")
@@ -40,10 +40,16 @@ def approve_serving():
         }
         for n in nodes
     }
+    if docker_ips is not None and addresses != {
+        node: {ipaddress.ip_address(ip)} for node, ip in docker_ips.items()
+    }:
+        raise RuntimeError("Node IP changed")
+    batch = []
     for obj in json.loads(kubectl("get", "csr", "-o", "json"))["items"]:
         spec = obj["spec"]
         if (
             obj.get("status", {}).get("conditions")
+            or obj.get("status", {}).get("certificate")
             or spec["signerName"] != "kubernetes.io/kubelet-serving"
         ):
             continue
@@ -65,11 +71,30 @@ def approve_serving():
                 or (isinstance(a, x509.DNSName) and a.value == name)
                 for a in sans
             )
+            and "server auth" in spec["usages"]
             and set(spec["usages"])
             <= {"server auth", "key encipherment", "digital signature"}
         ):
             raise RuntimeError("Unexpected serving CSR for " + name)
-        print(name, kubectl("certificate", "approve", obj["metadata"]["name"]).decode())
+        batch.append(obj)
+    if reviewed is not None and {
+        o["metadata"]["name"]: o["metadata"]["uid"] for o in batch
+    } != reviewed:
+        raise SystemExit("Pending CSR set changed. Review again.")
+    for obj in batch:
+        name = obj["metadata"]["name"]
+        if reviewed is None:
+            kubectl("certificate", "approve", name)
+        else:
+            # PUT preserves the validated UID and resourceVersion on conflicts.
+            obj["status"] = {"conditions": [{
+                "type": "Approved", "status": "True", "reason": "LabReview",
+                "message": "Reviewed kind serving CSR",
+            }]}
+            path = "/apis/certificates.k8s.io/v1/certificatesigningrequests/"
+            kubectl("replace", "--raw", path + name + "/approval", "-f", "-",
+                    data=json.dumps(obj).encode())
+        print("Approved", name)
 
 
 def install(docs):

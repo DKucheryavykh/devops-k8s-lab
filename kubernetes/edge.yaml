@@ -94,10 +94,20 @@ spec:
             - --providers.kubernetesgateway.namespaces=lab-edge,devops-v2
             - --providers.kubernetesgateway.statusaddress.ip=127.0.0.1
             - --accesslog=true
+            - --accesslog.format=json
+            - --accesslog.fields.defaultmode=drop
+            - --accesslog.fields.names.DownstreamStatus=keep
+            - --accesslog.fields.names.Duration=keep
+            - --accesslog.fields.headers.defaultmode=drop
+            - --entrypoints.metrics.address=:9100
+            - --metrics.prometheus.entrypoint=metrics
+            - --metrics.prometheus.addentrypointslabels=true
+            - --metrics.prometheus.addserviceslabels=true
             - --global.checknewversion=false
             - --global.sendanonymoususage=false
           ports:
             - {name: web, containerPort: 8000}
+            - {name: metrics, containerPort: 9100}
             - {name: health, containerPort: 9000}
           readinessProbe:
             httpGet: {path: /ping, port: health}

@@ -39,7 +39,7 @@ Local build + Helm
           /metrics
               |
               v
-        ServiceMonitor (optional)
+        ServiceMonitor (stage 4)
               |
               v
           Prometheus
@@ -58,7 +58,8 @@ Local build + Helm
 - kind
 - Traefik Gateway API
 - Helm
-- Prometheus Operator
+- Prometheus Operator, Alertmanager, Grafana
+- Loki and Grafana Alloy
 - ServiceMonitor
 - GitHub Actions
 - GitHub Container Registry (GHCR)
@@ -220,8 +221,8 @@ Bootstrap оставляет ресурсы для диагностики и о�
 ### Существующий кластер и испытания
 
 ```bash
-export KUBECONFIG="$(mktemp -d)/config"
-kind get kubeconfig --name devops-lab-v2 > "$KUBECONFIG"
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+test -s "$KUBECONFIG" || exit 1
 kubectl -n devops-v2 get pods,hpa,pdb
 curl --noproxy '*' -H 'Host: app.lab.test' http://127.0.0.1:18081/
 python3 -u scripts/k8s/verify.py security policy gateway deletion readiness rollout drain hpa
@@ -248,8 +249,7 @@ HPA поддерживает 3–6 реплик по CPU, PDB допускает
 на одном узле сценарий rebalance_edge запрашивает одно вытеснение через PDB
 и проверяет фактическое размещение.
 Все узлы делят хост WSL. Сертификаты Metrics Server лабораторные,
-срок leaf 365 дней. Для новых serving CSR выполните
-`python3 scripts/k8s/metrics.py` с выделенным KUBECONFIG.
+срок leaf 365 дней. Для новых serving CSR используйте процедуру восстановления ниже.
 Результаты и ограничения приведены в [отчёте](docs/audit/stage-3.md).
 
 ## Container Registry
@@ -268,38 +268,124 @@ latest
 ```
 
 Для лаборатории bootstrap собирает локальный образ из рабочего дерева.
-Helm использует devops-lab-v2-app:2.0.0-local с imagePullPolicy Never.
+На этапе 3 Helm использует devops-lab-v2-app:2.0.0-local с imagePullPolicy Never. Этап 4 переопределяет тег на 2.0.0-obs.
 
-## Monitoring
+## Observability
 
-Metrics Server обслуживает HPA. Схема ниже описывает дополнительную
-установку Prometheus Operator и ServiceMonitor, которая не входит в bootstrap.
+Только для действующего `devops-lab-v2` из этапа 3. Нужны Python 3.12,
+Linux amd64, Helm 3, kind, Docker, kubectl, curl и openssl. Проверьте
+ресурсы WSL, доступ к реестрам и наличие StorageClass standard. При
+необходимости задайте LAB_PROXY в окружении текущей оболочки. Не сохраняйте
+его значение в репозитории. Запуск из корня проекта:
 
-```text
-Prometheus
-    |
-    v
-ServiceMonitor
-    |
-    v
-Kubernetes Service
-    |
-    +--> Pod 1 /metrics
-    +--> Pod 2 /metrics
-    +--> Pod 3 /metrics
+```bash
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+test -s "$KUBECONFIG" || exit 1
+kubectl get nodes
+kubectl top nodes
+bash monitoring/scripts/install.sh
 ```
 
-ServiceMonitor обнаруживает приложение по Kubernetes labels.
+Установщик собирает образ `2.0.0-obs`, проверяет digest из
+`monitoring/images.lock` и импортирует linux/amd64 в containerd узлов.
+Затем обновляет приложение и Traefik и вызывает `monitoring/scripts/stack.sh`.
+Последний можно запускать отдельно для повторного применения Helm values,
+JSON дашбордов, ServiceMonitor, правил и манифестов с уже загруженными
+образами. При изменении кода используйте новый тег и обновите ссылки на него.
+Изменения файлов конфигурации Loki и Alloy требуют перезапуска соответствующего
+Deployment. Не перезапускайте их одновременно без необходимости.
 
-Приложение экспортирует метрики:
+| Компонент | Назначение |
+|---|---|
+| kube-prometheus-stack 96.9.1 | Operator, Prometheus, Alertmanager, Grafana, node-exporter, kube-state-metrics |
+| Metrics Server | CPU для существующего HPA, без второго экземпляра |
+| Loki 3.7.11 | Одиночный процесс, TSDB v13, файловое хранилище на PVC |
+| Alloy v1.23.0 | Чтение pods/log через API в devops-v2 и lab-edge, фильтрация HTTP-событий |
+| lab-receiver | Локальный HTTP-получатель уведомлений, без внешних интеграций |
 
-```text
-app_requests_total
-app_request_duration_seconds
-app_uptime_seconds
+Все интерфейсы доступны через ClusterIP. Для локального доступа откройте
+нужный туннель в отдельном терминале с выделенным KUBECONFIG:
+
+```bash
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/monitoring-grafana 3000:80
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/lab-prometheus 9090:9090
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/lab-alertmanager 9093:9093
+kubectl -n monitoring port-forward --address 127.0.0.1 svc/loki 3100:3100
 ```
 
-При установке Operator и настройке селекторов Prometheus собирает метрики отдельно с каждой реплики приложения.
+Учётная запись Grafana admin использует автоматически созданный Secret
+`monitoring/lab-grafana-admin`, ключ `admin-password`. Не включайте его
+в отчёты и вывод CI. Для автоматической проверки скрипт читает его в память.
+В папке Lab автоматически появляются Kubernetes Overview, Application
+Reliability, Gateway & Traefik, HPA & Autoscaling и Centralized Logging.
+Дашборды хранятся в `monitoring/dashboards/`, обе datasource в values.yaml.
+Фильтры namespace и pod применяются к рядам соответствующей детализации.
+Для панелей latency нужен трафик в последние 5 минут. Пример поиска в Loki:
+
+```logql
+{job="lab-http", namespace="devops-v2"} | json | status="404" | severity="warn"
+```
+
+Проверка состояния не меняет кластер. Для прямых запросов используются
+краткоживущие туннели только на loopback:
+
+```bash
+python3 -u monitoring/scripts/check.py status
+```
+
+Остальные сценарии запускайте по одному в согласованное окно, без посторонних
+запросов. Используйте `python3 -u monitoring/scripts/check.py ИМЯ`.
+
+| Имя | Действие |
+|---|---|
+| metrics | 120 GET / через Gateway, точные дельты, квантили по бакетам |
+| policies | Два временных клиента, allow/deny для приложения и Traefik |
+| logs | Тестовые HTTP 200 и 404, проверка фильтрации в Loki |
+| dashboards | Сверка JSON через Grafana API и запросов в обоих источниках после сбора данных |
+| alert | **Временная недоступность приложения**. Снимает готовность всех реплик до firing, восстанавливает в finally, проверяет resolved |
+| scale | Временно меняет нижнюю границу HPA с 3 до 4, возвращает 3 и сверяет обе серии Grafana |
+| persist | Удаляет один Pod Prometheus. Во время восстановления есть перерыв в сборе метрик |
+
+После прерывания проверьте отсутствие `/tmp/unready` на репликах приложения,
+minReplicas=3 и состояние Prometheus. Не удаляйте PVC при перезапуске.
+Хранение local-path привязывает данные к узлу kind. Удаление кластера
+может уничтожить историю. Подробности, ограничения и результаты приведены
+в [отчёте этапа 4](docs/audit/stage-4.md).
+
+### Восстановление после перезапуска WSL
+
+Запускайте из корня проекта после старта Docker. Если отдельный kubeconfig
+отсутствует, сначала проверьте `kind get clusters` и наличие devops-lab-v2.
+Только для первого создания файла выполните в отдельной оболочке
+`(umask 077 && mkdir -p "$HOME/.kube" && set -C && kind get kubeconfig --name devops-lab-v2 > "$HOME/.kube/devops-lab-v2.yaml")`.
+Не перезаписывайте существующий файл без проверки адреса API.
+
+```bash
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+docker ps -a --filter label=io.x-k8s.kind.cluster=devops-lab-v2
+cat /proc/sys/fs/inotify/max_user_instances
+timeout -k 10 540 python3 -Bu monitoring/scripts/recover.py --wait 360
+python3 -Bu monitoring/scripts/verify_panels.py
+```
+
+Ожидаются три работающих контейнера узлов и PASS v2. При меньшем лимите
+inotify, чем проверенные 512, проверьте логи kube-proxy на fsnotify.
+Скрипт не меняет sysctl. По умолчанию он проверяет состояние, создаёт
+локальные туннели и отправляет три GET / за проход. Бюджет повторов включает
+preflight. Внешний timeout ограничивает и последнюю попытку.
+
+Если появились Pending, выполните `kubectl --context kind-devops-lab-v2 get csr`.
+Для каждого имени проверьте describe csr и декодированный запрос
+(`kubectl get csr "$name" -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -verify -text`).
+Сверьте kubelet-serving, system:node, имя и IP узла в Docker и Kubernetes.
+Только после проверки всей группы выполните
+`timeout -k 10 540 python3 -Bu monitoring/scripts/recover.py --wait 360 --approve-serving CSR_NAME`,
+заменив CSR_NAME списком проверенных имён через пробел. Нужны cryptography
+и PyYAML. При изменении группы проверьте её заново. Не пересоздавайте
+кластер и PVC для устранения ошибок старта.
+
+[Разбор инцидента](docs/audit/stage-4-recovery.md) и
+[итоговая сверка Grafana и HPA](docs/audit/stage-4-final.md).
 
 ## CI/CD
 
@@ -353,6 +439,9 @@ devops-k8s-lab/
 │   └── devops-demo/
 ├── kubernetes/
 ├── monitoring/
+│   ├── dashboards/
+│   ├── scripts/
+│   ├── values.yaml
 │   └── servicemonitor.yaml
 ├── nginx/
 │   └── nginx.conf
