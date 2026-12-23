@@ -88,7 +88,10 @@ spec:
       message: lab-deny-pod-labels
     - expression: >-
         has(object.spec.template.metadata.annotations) &&
-        object.spec.template.metadata.annotations.size() == 1 &&
+        object.spec.template.metadata.annotations.all(k,
+          k in ["checksum/config", "kubectl.kubernetes.io/restartedAt"]) &&
+        object.spec.template.metadata.annotations[?"kubectl.kubernetes.io/restartedAt"] ==
+        oldObject.spec.template.metadata.?annotations.orValue({})[?"kubectl.kubernetes.io/restartedAt"] &&
         "checksum/config" in object.spec.template.metadata.annotations &&
         object.spec.template.metadata.annotations["checksum/config"].matches("^[0-9a-f]{64}$")
       message: lab-deny-template-annotations
