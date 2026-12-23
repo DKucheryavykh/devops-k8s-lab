@@ -10,11 +10,12 @@ spec:
     namespace: devops-v2
   source:
     repoURL: https://github.com/DKucheryavykh/devops-k8s-lab.git
-    targetRevision: e3ad0269234bd1953787cbec58c66d2897d16292
+    targetRevision: 9a6ed506934bee582c30bdf40f9eac4134c6c2b7
     path: helm/devops-demo
     helm:
       releaseName: devops-demo
       valuesObject:
+        ownership: application
         image:
           repository: ghcr.io/dkucheryavykh/devops-k8s-lab
           digest: sha256:9695d2ddf52feedf3aaac891e25ddaf0a473047aff3e4e7df2f1d907fd5a2dfc
