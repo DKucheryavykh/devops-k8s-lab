@@ -1,9 +1,7 @@
-"""Check the adopted state and build a future Application locally, without Kubernetes access."""
+"""Check the automation contract locally, without Kubernetes access."""
 
-import copy
 import re
 import subprocess
-import sys
 
 import yaml
 
@@ -29,7 +27,11 @@ def verify(app, bindings):
     if (
         src["path"] != "helm/devops-demo"
         or src["helm"]["valuesObject"].get("ownership") != "application"
-        or spec["syncPolicy"] != {"syncOptions": OPTIONS}
+        or spec["syncPolicy"]
+        != {
+            "syncOptions": OPTIONS,
+            "automated": dict(enabled=True, selfHeal=True, prune=False, allowEmpty=False),
+        }
         or spec["ignoreDifferences"]
         != [
             dict(
@@ -52,29 +54,8 @@ def verify(app, bindings):
             raise ValueError("Unexpected admission binding")
 
 
-def candidate():
-    verify(APP, list(yaml.safe_load_all((PLAN.parent / "admission/bindings.yaml").read_text())))
-    ops = yaml.safe_load((PLAN / "automation.patch").read_text())
-    if ops != [
-        dict(op="test", path="/spec/source/helm/valuesObject/ownership", value="application"),
-        dict(op="test", path="/spec/syncPolicy", value={"syncOptions": OPTIONS}),
-        dict(
-            op="add",
-            path="/spec/syncPolicy/automated",
-            value=dict(enabled=True, selfHeal=True, prune=False, allowEmpty=False),
-        ),
-    ]:
-        raise ValueError("Review automation patch")
-    result = copy.deepcopy(APP)
-    result["spec"]["syncPolicy"]["automated"] = ops[-1]["value"]
-    return result
-
-
 if __name__ == "__main__":
-    preview = candidate()
-    if sys.argv[1:] == ["--preview"]:
-        print(yaml.safe_dump(preview, sort_keys=False))
-    elif sys.argv[1:]:
-        raise SystemExit("Only --preview is supported")
-    else:
-        print("Manual Application, seven Deny bindings and offline automation patch OK")
+    verify(APP, list(yaml.safe_load_all((PLAN.parent / "admission/bindings.yaml").read_text())))
+    print(
+        "Automated sync and self-heal, no prune or empty, HPA exclusions and seven Deny bindings OK"
+    )

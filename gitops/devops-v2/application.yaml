@@ -27,6 +27,11 @@ spec:
       jsonPointers:
         - /spec/replicas
   syncPolicy:
+    automated:
+      enabled: true
+      selfHeal: true
+      prune: false
+      allowEmpty: false
     syncOptions:
       - RespectIgnoreDifferences=true
       - FailOnSharedResource=true
