@@ -31,6 +31,7 @@ def test_environment(client, monkeypatch):
     response = client.get("/")
     assert response.status_code == 200
     assert response.json["service"] == "devops-k8s-lab"
+    assert response.json["release"] == "B"
     assert response.json["environment"] == "test"
     assert response.json["message"] == "hello"
     assert response.json["hostname"]

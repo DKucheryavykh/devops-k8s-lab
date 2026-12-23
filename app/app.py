@@ -86,6 +86,7 @@ def observe(response):
 def index():
     return jsonify(
         service="devops-k8s-lab",
+        release="B",
         hostname=socket.gethostname(),
         environment=os.getenv("APP_ENV", "development"),
         message=os.getenv("APP_MESSAGE", "Hello from DevOps Kubernetes Lab!"),

@@ -28,6 +28,12 @@ for path in /health /ready / /metrics; do
     --retry-delay 1 --retry-max-time 20 -w '%{http_code}' -o "$work/http" "$url$path")
   echo "$path $code"
   test "$code" = 200
+  if [[ $path == / ]]; then
+    python -c 'import json, sys
+body = json.load(sys.stdin)
+if body.get("service") != "devops-k8s-lab" or body.get("release") != "B":
+    sys.exit("Unexpected application release")' < "$work/http"
+  fi
 done
 grep -q '^app_requests_total{' "$work/http"
 echo "$digest" > "$work/digest"
