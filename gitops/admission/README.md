@@ -26,7 +26,7 @@ python3 -m scripts.k8s.policy_test
 Для fixture нужен regctl. B отличается аннотацией манифеста, не подписан.
 В Git разрешён только A. Второй digest добавляется в память тестовым
 скриптом. Проверка семи политик оставляет Deny в одноразовом кластере.
-В Git bindings используют Warn. Для Argo CD запустить один раз
+В Git bindings используют Deny + Audit. Warn формируется только в тесте. Для Argo CD запустить один раз
 `bash scripts/policy/test_foundation.sh` при наличии тестового образа A.
 Репозиторий HTTPS действует сутки. Порядок Manual Sync и ограничения
 описаны в [отчёте](../../docs/audit/stage-5-3-3-b-2.md).

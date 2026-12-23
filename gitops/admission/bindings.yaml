@@ -4,7 +4,7 @@ metadata:
   name: lab-demo-service
 spec:
   policyName: lab-demo-service
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -12,7 +12,7 @@ metadata:
   name: lab-demo-network
 spec:
   policyName: lab-demo-network
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -20,7 +20,7 @@ metadata:
   name: lab-demo-deployment
 spec:
   policyName: lab-demo-deployment
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -28,7 +28,7 @@ metadata:
   name: lab-demo-config
 spec:
   policyName: lab-demo-config
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -36,7 +36,7 @@ metadata:
   name: lab-demo-route
 spec:
   policyName: lab-demo-route
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -44,7 +44,7 @@ metadata:
   name: lab-demo-hpa
 spec:
   policyName: lab-demo-hpa
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -52,4 +52,4 @@ metadata:
   name: lab-demo-pdb
 spec:
   policyName: lab-demo-pdb
-  validationActions: [Warn, Audit]
+  validationActions: [Deny, Audit]

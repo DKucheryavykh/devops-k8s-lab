@@ -1,0 +1,17 @@
+# Offline JSON Patch (YAML syntax) for a future reviewed Git change only.
+- op: test
+  path: /spec/source/helm/valuesObject/ownership
+  value: application
+- op: test
+  path: /spec/syncPolicy
+  value:
+    syncOptions:
+      - RespectIgnoreDifferences=true
+      - FailOnSharedResource=true
+- op: add
+  path: /spec/syncPolicy/automated
+  value:
+    enabled: true
+    selfHeal: true
+    prune: false
+    allowEmpty: false
