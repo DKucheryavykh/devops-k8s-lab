@@ -1,0 +1,3 @@
+{{- if not (has .Values.ownership (list "combined" "platform" "application")) -}}
+{{- fail "ownership must be combined, platform or application" -}}
+{{- end -}}

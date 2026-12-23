@@ -1,0 +1,268 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-service
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["services"]
+        resourceNames: ["devops-demo"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  validations:
+    - expression: 'object.spec == oldObject.spec && object.spec.type == "ClusterIP"'
+      message: lab-deny-service-spec
+    - expression: 'object.metadata.labels == oldObject.metadata.labels'
+      message: lab-deny-service-labels
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-network
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["networkpolicies"]
+        resourceNames: ["devops-demo-deny", "devops-demo-http"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  validations:
+    - expression: 'object.spec == oldObject.spec'
+      message: lab-deny-network-spec
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-deployment
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["deployments"]
+        resourceNames: ["devops-demo"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  variables:
+    - name: spec
+      expression: object.spec
+    - name: priorSpec
+      expression: oldObject.spec
+    - name: pod
+      expression: object.spec.template.spec
+    - name: priorPod
+      expression: oldObject.spec.template.spec
+    - name: app
+      expression: object.spec.template.spec.containers[0]
+    - name: priorApp
+      expression: oldObject.spec.template.spec.containers[0]
+    - name: allowedImages
+      expression: >-
+        ["ghcr.io/dkucheryavykh/devops-k8s-lab@sha256:9695d2ddf52feedf3aaac891e25ddaf0a473047aff3e4e7df2f1d907fd5a2dfc"]
+  validations:
+    - expression: >-
+        variables.pod.containers.size() == 1 &&
+        variables.priorPod.containers.size() == 1 &&
+        variables.app.name == "app" &&
+        variables.app.image in variables.allowedImages &&
+        variables.priorApp.image in variables.allowedImages
+      message: lab-deny-image
+    - expression: >-
+        object.spec.template.metadata.labels == oldObject.spec.template.metadata.labels
+      message: lab-deny-pod-labels
+    - expression: >-
+        has(object.spec.template.metadata.annotations) &&
+        object.spec.template.metadata.annotations.size() == 1 &&
+        "checksum/config" in object.spec.template.metadata.annotations &&
+        object.spec.template.metadata.annotations["checksum/config"].matches("^[0-9a-f]{64}$")
+      message: lab-deny-template-annotations
+    - expression: >-
+        variables.pod.?activeDeadlineSeconds == variables.priorPod.?activeDeadlineSeconds &&
+        variables.pod.?affinity == variables.priorPod.?affinity &&
+        variables.pod.?automountServiceAccountToken == variables.priorPod.?automountServiceAccountToken &&
+        variables.pod.?dnsConfig == variables.priorPod.?dnsConfig &&
+        variables.pod.?dnsPolicy == variables.priorPod.?dnsPolicy &&
+        variables.pod.?enableServiceLinks == variables.priorPod.?enableServiceLinks &&
+        variables.pod.?ephemeralContainers == variables.priorPod.?ephemeralContainers &&
+        variables.pod.?evictionResponders == variables.priorPod.?evictionResponders &&
+        variables.pod.?hostAliases == variables.priorPod.?hostAliases &&
+        variables.pod.?hostIPC == variables.priorPod.?hostIPC
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.pod.?hostNetwork == variables.priorPod.?hostNetwork &&
+        variables.pod.?hostPID == variables.priorPod.?hostPID &&
+        variables.pod.?hostUsers == variables.priorPod.?hostUsers &&
+        variables.pod.?hostname == variables.priorPod.?hostname &&
+        variables.pod.?hostnameOverride == variables.priorPod.?hostnameOverride &&
+        variables.pod.?imagePullSecrets == variables.priorPod.?imagePullSecrets &&
+        variables.pod.?initContainers == variables.priorPod.?initContainers &&
+        variables.pod.?nodeName == variables.priorPod.?nodeName &&
+        variables.pod.?nodeSelector == variables.priorPod.?nodeSelector &&
+        variables.pod.?os == variables.priorPod.?os
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.pod.?overhead == variables.priorPod.?overhead &&
+        variables.pod.?preemptionPolicy == variables.priorPod.?preemptionPolicy &&
+        variables.pod.?priority == variables.priorPod.?priority &&
+        variables.pod.?priorityClassName == variables.priorPod.?priorityClassName &&
+        variables.pod.?readinessGates == variables.priorPod.?readinessGates &&
+        variables.pod.?resourceClaims == variables.priorPod.?resourceClaims &&
+        variables.pod.?resources == variables.priorPod.?resources &&
+        variables.pod.?restartPolicy == variables.priorPod.?restartPolicy &&
+        variables.pod.?runtimeClassName == variables.priorPod.?runtimeClassName &&
+        variables.pod.?schedulerName == variables.priorPod.?schedulerName
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.pod.?schedulingGates == variables.priorPod.?schedulingGates &&
+        variables.pod.?schedulingGroup == variables.priorPod.?schedulingGroup &&
+        variables.pod.?securityContext == variables.priorPod.?securityContext &&
+        variables.pod.?serviceAccount == variables.priorPod.?serviceAccount &&
+        variables.pod.?serviceAccountName == variables.priorPod.?serviceAccountName &&
+        variables.pod.?setHostnameAsFQDN == variables.priorPod.?setHostnameAsFQDN &&
+        variables.pod.?shareProcessNamespace == variables.priorPod.?shareProcessNamespace &&
+        variables.pod.?subdomain == variables.priorPod.?subdomain &&
+        variables.pod.?terminationGracePeriodSeconds == variables.priorPod.?terminationGracePeriodSeconds &&
+        variables.pod.?tolerations == variables.priorPod.?tolerations
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.pod.?topologySpreadConstraints == variables.priorPod.?topologySpreadConstraints &&
+        variables.pod.?volumes == variables.priorPod.?volumes &&
+        variables.app.?args == variables.priorApp.?args &&
+        variables.app.?command == variables.priorApp.?command &&
+        variables.app.?env == variables.priorApp.?env &&
+        variables.app.?envFrom == variables.priorApp.?envFrom &&
+        variables.app.?imagePullPolicy == variables.priorApp.?imagePullPolicy &&
+        variables.app.?lifecycle == variables.priorApp.?lifecycle &&
+        variables.app.?livenessProbe == variables.priorApp.?livenessProbe &&
+        variables.app.?name == variables.priorApp.?name
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.app.?ports == variables.priorApp.?ports &&
+        variables.app.?readinessProbe == variables.priorApp.?readinessProbe &&
+        variables.app.?resizePolicy == variables.priorApp.?resizePolicy &&
+        variables.app.?resources == variables.priorApp.?resources &&
+        variables.app.?restartPolicy == variables.priorApp.?restartPolicy &&
+        variables.app.?restartPolicyRules == variables.priorApp.?restartPolicyRules &&
+        variables.app.?securityContext == variables.priorApp.?securityContext &&
+        variables.app.?startupProbe == variables.priorApp.?startupProbe &&
+        variables.app.?stdin == variables.priorApp.?stdin &&
+        variables.app.?stdinOnce == variables.priorApp.?stdinOnce
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.app.?terminationMessagePath == variables.priorApp.?terminationMessagePath &&
+        variables.app.?terminationMessagePolicy == variables.priorApp.?terminationMessagePolicy &&
+        variables.app.?tty == variables.priorApp.?tty &&
+        variables.app.?volumeDevices == variables.priorApp.?volumeDevices &&
+        variables.app.?volumeMounts == variables.priorApp.?volumeMounts &&
+        variables.app.?workingDir == variables.priorApp.?workingDir &&
+        variables.spec.?minReadySeconds == variables.priorSpec.?minReadySeconds &&
+        variables.spec.?paused == variables.priorSpec.?paused &&
+        variables.spec.?progressDeadlineSeconds == variables.priorSpec.?progressDeadlineSeconds &&
+        variables.spec.?revisionHistoryLimit == variables.priorSpec.?revisionHistoryLimit
+      message: lab-deny-pod-spec
+    - expression: >-
+        variables.spec.?selector == variables.priorSpec.?selector &&
+        variables.spec.?strategy == variables.priorSpec.?strategy
+      message: lab-deny-pod-spec
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-config
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["configmaps"]
+        resourceNames: ["devops-demo-config"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  validations:
+    - expression: 'has(object.data) && object.data.size() == 2 && "APP_ENV" in object.data && object.data["APP_ENV"] == "kubernetes" && "APP_MESSAGE" in object.data && object.data["APP_MESSAGE"].size() <= 256'
+      message: lab-deny-config-data
+    - expression: '!has(object.binaryData) && (!has(object.immutable) || !object.immutable)'
+      message: lab-deny-config-options
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-route
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["httproutes"]
+        resourceNames: ["devops-demo"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  validations:
+    - expression: 'object.spec == oldObject.spec'
+      message: lab-deny-route-spec
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-hpa
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["autoscaling"]
+        apiVersions: ["v2"]
+        operations: ["UPDATE"]
+        resources: ["horizontalpodautoscalers"]
+        resourceNames: ["devops-demo"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  validations:
+    - expression: 'object.spec == oldObject.spec'
+      message: lab-deny-hpa-spec
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lab-demo-pdb
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["policy"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["poddisruptionbudgets"]
+        resourceNames: ["devops-demo"]
+        scope: Namespaced
+  matchConditions:
+    - name: exact-namespace
+      expression: 'request.namespace == "devops-v2"'
+  validations:
+    - expression: 'object.spec == oldObject.spec'
+      message: lab-deny-pdb-spec

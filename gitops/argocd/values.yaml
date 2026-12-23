@@ -15,7 +15,8 @@ configs:
   cm:
     exec.enabled: false
     users.anonymous.enabled: false
-    cluster.inClusterEnabled: false
+    cluster.inClusterEnabled: "true"
+    resource.respectRBAC: strict
     application.resourceTrackingMethod: annotation
   params:
     server.insecure: false
