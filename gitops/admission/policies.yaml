@@ -83,7 +83,7 @@ spec:
       expression: oldObject.spec.template.spec.containers[0]
     - name: allowedImages
       expression: >-
-        ["ghcr.io/dkucheryavykh/devops-k8s-lab@sha256:9695d2ddf52feedf3aaac891e25ddaf0a473047aff3e4e7df2f1d907fd5a2dfc"]
+        ["ghcr.io/dkucheryavykh/devops-k8s-lab@sha256:9695d2ddf52feedf3aaac891e25ddaf0a473047aff3e4e7df2f1d907fd5a2dfc", "ghcr.io/dkucheryavykh/devops-k8s-lab@sha256:dfe89c293e7782cb5d6b6ee490056bbbec03bcf3df51de3f6bd652b647886c11"]
   validations:
     - expression: >-
         variables.pod.containers.size() == 1 &&

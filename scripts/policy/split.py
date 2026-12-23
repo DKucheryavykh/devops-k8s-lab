@@ -14,6 +14,21 @@ A = VALUES["image"]["digest"]
 IMAGE = VALUES["image"]["repository"] + "@"
 
 
+# Full immutable references verified at publication. Review both pins for each release window.
+RELEASES = (
+    "ghcr.io/dkucheryavykh/devops-k8s-lab@sha256:9695d2ddf52feedf3aaac891e25ddaf0a473047aff3e4e7df2f1d907fd5a2dfc",
+    "ghcr.io/dkucheryavykh/devops-k8s-lab@sha256:dfe89c293e7782cb5d6b6ee490056bbbec03bcf3df51de3f6bd652b647886c11",
+)
+
+
+def check_images(expression, image=VALUES["image"]):
+    if (
+        json.loads(expression) != list(RELEASES)
+        or image["repository"] + "@" + image["digest"] not in RELEASES
+    ):
+        raise ValueError("Unexpected image or release window")
+
+
 def render(mode):
     values = dict(VALUES, ownership="combined")
     if mode in ("platform", "application"):

@@ -250,9 +250,7 @@ def main():
     for p in policies:
         if p["metadata"]["name"] == "lab-demo-deployment":
             allow = next(v for v in p["spec"]["variables"] if v["name"] == "allowedImages")
-            require(
-                json.loads(allow["expression"]) == [split.IMAGE + split.A], "unexpected allowlist"
-            )
+            split.check_images(allow["expression"])
             allow["expression"] = json.dumps([split.IMAGE + split.A, split.IMAGE + B])
     run("apply", "-f", "-", data=yaml.safe_dump_all(policies))
 
