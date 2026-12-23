@@ -9,7 +9,7 @@ from contextlib import ExitStack
 
 import yaml
 
-from scripts.policy.split import IMAGE, ROOT, A, render
+from scripts.policy.split import IMAGE, ROOT, A, check_images, render
 
 CTX = "kind-devops-lab-policy-test"
 KEY = "kubectl.kubernetes.io/restartedAt"
@@ -63,8 +63,7 @@ def main():
         spec["matchConditions"][0]["expression"] = f'request.namespace == "{NS}"'
         spec["matchConstraints"]["resourceRules"][0]["resourceNames"] = ["existing", "clean"]
         allow = next(v for v in spec["variables"] if v["name"] == "allowedImages")
-        if json.loads(allow["expression"]) != [IMAGE + A]:
-            raise ValueError("unexpected production allowlist")
+        check_images(allow["expression"])
         allow["expression"] = json.dumps([IMAGE + A, NEXT])
         create(policy)
         create(

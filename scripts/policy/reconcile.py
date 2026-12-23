@@ -5,7 +5,7 @@ import subprocess
 
 import yaml
 
-from scripts.policy.split import APP, PLAN, ROOT
+from scripts.policy.split import APP, PLAN, ROOT, check_images
 
 FIRST_RELEASE = "9a6ed506934bee582c30bdf40f9eac4134c6c2b7"
 OPTIONS = ["RespectIgnoreDifferences=true", "FailOnSharedResource=true"]
@@ -41,6 +41,13 @@ def verify(app, bindings):
     ):
         raise ValueError("Unexpected ownership, sync mode or HPA exclusions")
     policies = list(yaml.safe_load_all((PLAN.parent / "admission/policies.yaml").read_text()))
+    deployment = next(p for p in policies if p["metadata"]["name"] == "lab-demo-deployment")
+    check_images(
+        next(
+            v["expression"] for v in deployment["spec"]["variables"] if v["name"] == "allowedImages"
+        ),
+        src["helm"]["valuesObject"]["image"],
+    )
     names = {p["metadata"]["name"] for p in policies if p["spec"]["failurePolicy"] == "Fail"}
     if (
         len(names) != 7
