@@ -1,5 +1,6 @@
 """Verify live policy and effective access, without applying any object."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -65,6 +66,7 @@ def verify(mode):
     )
     apps = json.loads(kubectl("get", "applications.argoproj.io", "-ojson"))["items"]
     require(len(apps) == int(adopted), "Unexpected Application count")
+    split = False
     if adopted:
         app = apps[0]
         desired = yaml.safe_load((APP / "application.yaml").read_text())
@@ -72,6 +74,7 @@ def verify(mode):
             app["metadata"]["name"] == "devops-demo" and app["spec"] == desired["spec"],
             "Unexpected Application spec",
         )
+        split = desired["spec"]["source"]["helm"]["valuesObject"].get("ownership") == "application"
         status = app["status"]
         require(
             not status.get("conditions")
@@ -83,7 +86,7 @@ def verify(mode):
         )
         resources = status["resources"]
         require(
-            len(resources) == 8
+            len(resources) == (5 if split else 8)
             and all(
                 x["namespace"] == "devops-v2"
                 and x["status"] == "Synced"
@@ -106,6 +109,17 @@ def verify(mode):
                         namespace="devops-v2",
                     )
                 )
+                if filename == "patch.yaml" and item["kind"] == "Role" and not split:
+                    # Read-only recognition of the pre-migration rule set at e95db66.
+                    fingerprint = hashlib.sha256(
+                        json.dumps(live["rules"], sort_keys=True).encode()
+                    ).hexdigest()
+                    require(
+                        fingerprint
+                        == "a7355d42fd2720d0da53d7c11ed6da279c741403f1a187531f68ba8ebfaf3a4a",
+                        "Legacy Role drift",
+                    )
+                    continue
                 require(all(live[key] == item[key] for key in fields), f"RBAC drift: {filename}")
     for rule in role["rules"]:
         resource = (rule["resources"][0] + "." + rule["apiGroups"][0]).rstrip(".")
@@ -116,6 +130,17 @@ def verify(mode):
                 access(CONTROLLER, verb, target)
         access(CONTROLLER, "patch", resource + "/other")
         access(CONTROLLER, "create", resource)
+    for target in (
+        "services/devops-demo",
+        "networkpolicies.networking.k8s.io/devops-demo-http",
+        "networkpolicies.networking.k8s.io/devops-demo-deny",
+    ):
+        access(CONTROLLER, "patch", target, adopted and not split)
+        for verb in ("delete", "update"):
+            access(CONTROLLER, verb, target)
+        resource = target.split("/")[0]
+        access(CONTROLLER, "create", resource)
+        access(CONTROLLER, "patch", resource + "/other")
     for sa in (CONTROLLER, "argocd-server", "argocd-repo-server"):
         for verb in ("get", "list", "watch"):
             access(sa, verb, "secrets")

@@ -15,6 +15,7 @@ docker compose config --quiet
 helm lint helm/devops-demo --strict
 helm template devops-demo helm/devops-demo -n devops-v2 --kube-version 1.37.0 > "$tmp/chart.yaml"
 test -s "$tmp/chart.yaml"
-bash scripts/ci/schema.sh "$tmp/chart.yaml" gitops/argocd/{namespace,projects}.yaml gitops/devops-v2/*.yaml kubernetes/*.yaml monitoring/{alerts,alloy,edge,loki,receiver,servicemonitor}.yaml
+bash scripts/ci/schema.sh "$tmp/chart.yaml" gitops/argocd/{namespace,projects}.yaml gitops/devops-v2/*.yaml gitops/admission/*.yaml kubernetes/*.yaml monitoring/{alerts,alloy,edge,loki,receiver,servicemonitor}.yaml
+bash scripts/ci/gitops-scan.sh
 bash scripts/ci/rules.sh
 actionlint

@@ -31,3 +31,6 @@ autoscaling:
 
 monitoring:
   namespace: monitoring
+
+# combined preserves the legacy release. Other modes are disjoint.
+ownership: combined

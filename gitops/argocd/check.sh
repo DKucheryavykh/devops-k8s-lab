@@ -43,8 +43,8 @@ done
 [[ ${2:-} == --network ]] || exit 0
 source_fields=$(python3 -c 'import yaml
 s=yaml.safe_load(open("../devops-v2/application.yaml"))["spec"]["source"]
-print(s["targetRevision"],s["helm"]["valuesObject"]["image"]["digest"])')
-read -r revision digest <<< "$source_fields"
+print(s["targetRevision"],s["helm"]["valuesObject"]["image"]["digest"],s["helm"]["valuesObject"].get("ownership","combined"))')
+read -r revision digest ownership <<< "$source_fields"
 [[ $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]]
 a exec deploy/argocd-repo-server -c repo-server -- sh -ec '
   dir=$(mktemp -d)
@@ -58,9 +58,11 @@ a exec deploy/argocd-repo-server -c repo-server -- sh -ec '
   git checkout -q --detach FETCH_HEAD
   test "$(git rev-parse HEAD)" = "$2"
   helm version --short
-  helm template devops-demo helm/devops-demo -n devops-v2 --set image.pullPolicy=IfNotPresent \
+  expected=8
+  if [ "$3" = application ]; then expected=5; fi
+  helm template devops-demo helm/devops-demo -n devops-v2 --set ownership="$3" --set image.pullPolicy=IfNotPresent \
     --set-string image.repository=ghcr.io/dkucheryavykh/devops-k8s-lab --set-string image.digest="$1" > "$dir/render"
   grep "^kind: " "$dir/render"
-  test "$(grep -c "^kind: " "$dir/render")" = 8
+  test "$(grep -c "^kind: " "$dir/render")" = "$expected"
   grep -F "ghcr.io/dkucheryavykh/devops-k8s-lab@$1" "$dir/render"
-' sh "$digest" "$revision"
+' sh "$digest" "$revision" "$ownership"

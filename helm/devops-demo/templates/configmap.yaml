@@ -1,3 +1,4 @@
+{{- if has .Values.ownership (list "combined" "application") -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,3 +9,4 @@ metadata:
 data:
   APP_ENV: {{ .Values.config.appEnv | quote }}
   APP_MESSAGE: {{ .Values.config.appMessage | quote }}
+{{- end }}

@@ -1,3 +1,4 @@
+{{- if has .Values.ownership (list "combined" "application") -}}
 {{- if .Values.gateway.enabled }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -18,4 +19,5 @@ spec:
       backendRefs:
         - name: {{ .Release.Name }}
           port: 80
+{{- end }}
 {{- end }}
