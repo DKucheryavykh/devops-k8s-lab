@@ -1,18 +1,25 @@
-"""Post-WSL v2 checks. Only --approve-serving may change cluster state."""
+"""Post-WSL v2 checks. Approval requires an explicit approval flag."""
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
 import time
+from datetime import datetime
 from http.client import HTTPException
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import check
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.x509.oid import NameOID
 
 LAB = "devops-lab-v2"
 NODES = {LAB + suffix for suffix in ("-control-plane", "-worker", "-worker2")}
@@ -58,25 +65,26 @@ def preflight():
     return addresses
 
 
-def certificates(addresses, approve):
+def ready_nodes(addresses):
     nodes = check.get("nodes")["items"]
-    actual = {
-        n["metadata"]["name"]: a["address"]
-        for n in nodes
-        for a in n.get("status", {}).get("addresses", [])
-        if a["type"] == "InternalIP"
-    }
-    require(actual == addresses, "Docker/InternalIP mismatch")
     require(
-        all(
-            any(
-                c["type"] == "Ready" and c["status"] == "True"
-                for c in n.get("status", {}).get("conditions", [])
-            )
-            for n in nodes
-        ),
-        "Node not Ready",
+        {n["metadata"]["name"] for n in nodes} == set(addresses) and len(nodes) == len(addresses),
+        "Unexpected node set",
     )
+    for n in nodes:
+        name = n["metadata"]["name"]
+        ips = [a["address"] for a in n["status"]["addresses"] if a["type"] == "InternalIP"]
+        require(ips == [addresses[name]], "Docker/InternalIP mismatch")
+        require(
+            any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"]),
+            "Not Ready",
+        )
+        require(not n["metadata"].get("deletionTimestamp"), "Deleting node")
+    return nodes
+
+
+def certificates(addresses, approve):
+    ready_nodes(addresses)
     pending = [
         o
         for o in check.get("csr")["items"]
@@ -106,6 +114,142 @@ def certificates(addresses, approve):
             "/var/lib/kubelet/pki/kubelet-server-current.pem",
         )
         require("does match certificate" in result, "Stale kubelet SAN " + name)
+
+
+def identity(node):
+    addresses = preflight()
+    require(
+        set(addresses) == NODES and len(set(addresses.values())) == len(NODES),
+        "Unexpected Docker addresses",
+    )
+    nodes = ready_nodes(addresses)
+    uid = next(n["metadata"]["uid"] for n in nodes if n["metadata"]["name"] == node)
+    container = docker("inspect", "-f", "{{.Id}}", node)
+    require(uid and re.fullmatch("[0-9a-f]{64}", container), "Missing identity")
+    invocation = docker(
+        "exec", container, "systemctl", "show", "-p", "InvocationID", "--value", "kubelet"
+    )
+    require(
+        re.fullmatch("[0-9a-f]{32}", invocation) and int(invocation, 16),
+        "Missing kubelet invocation",
+    )
+    require(
+        docker("exec", container, "systemctl", "is-active", "kubelet") == "active",
+        "Kubelet inactive",
+    )
+
+    # Export only public certificates, never the combined PEM containing a private key.
+    def public_cert(role):
+        pem = docker(
+            "exec",
+            container,
+            "openssl",
+            "x509",
+            "-in",
+            f"/var/lib/kubelet/pki/kubelet-{role}-current.pem",
+        )
+        return x509.load_pem_x509_certificate(pem.encode())
+
+    client = public_cert("client")
+    server = public_cert("server")
+    require(
+        client.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        == [x509.NameAttribute(NameOID.COMMON_NAME, "system:node:" + node)],
+        "Unexpected kubelet client",
+    )
+    san = server.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    require(
+        san.get_values_for_type(x509.DNSName) == [node]
+        and ip_address(addresses[node]) not in san.get_values_for_type(x509.IPAddress),
+        "Expected stale serving SAN",
+    )
+    return dict(
+        node=node,
+        uid=uid,
+        ip=addresses[node],
+        container=container,
+        invocation=invocation,
+        client=client.fingerprint(hashes.SHA256()).hex(),
+        server=server.fingerprint(hashes.SHA256()).hex(),
+    )
+
+
+def review_one(base, current, items, name, validate):
+    require(0 <= time.time() - base["start"] <= 180, "Expired observation window")
+    require(base["identity"] == current, "Node, kubelet or certificate changed")
+    node = current["node"]
+    candidates = []
+    for obj in items:
+        meta, spec = obj["metadata"], obj["spec"]
+        if (
+            spec["signerName"] != "kubernetes.io/kubelet-serving"
+            or spec["username"] != "system:node:" + node
+        ):
+            continue
+        if meta["name"] in base["seen"]:
+            require(base["seen"][meta["name"]] == meta["uid"], "Reused CSR name")
+            continue
+        require(meta["uid"] not in base["seen"].values(), "Reused CSR UID")
+        candidates.append(obj)
+    require(len(candidates) == 1, "Expected exactly one new serving request for this node")
+    obj = candidates[0]
+    meta, spec = obj["metadata"], obj["spec"]
+    require(
+        meta["name"] == name
+        and re.fullmatch(r"csr-[a-z0-9-]+", name)
+        and meta["uid"]
+        and meta["resourceVersion"],
+        "Unexpected CSR identity",
+    )
+    require(not meta.get("deletionTimestamp") and not obj.get("status"), "CSR not Pending")
+    created = datetime.fromisoformat(meta["creationTimestamp"]).timestamp()
+    require(base["start"] < created <= time.time(), "Outside observation window")
+    require(
+        spec.get("extra", {}).get("authentication.kubernetes.io/credential-id")
+        == ["X509SHA256=" + current["client"]],
+        "Kubelet client credential mismatch",
+    )
+    csr = validate(spec, {node: {ip_address(current["ip"])}})
+    san = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    require(
+        len(csr.extensions) == 1
+        and len(csr.subject) == 2
+        and len(san) == 2
+        and san.get_values_for_type(x509.DNSName) == [node]
+        and sorted(spec["usages"]) == ["digital signature", "server auth"],
+        "Unexpected serving profile",
+    )
+    digest = hashlib.sha256(json.dumps([base, obj], sort_keys=True).encode()).hexdigest()
+    return obj, digest
+
+
+def selective(args):
+    current = identity(args.node)
+    items = check.get("csr")["items"]
+    if not args.baseline:
+        seen = {o["metadata"]["name"]: o["metadata"]["uid"] for o in items}
+        with args.snapshot.open("x") as out:
+            json.dump(dict(start=time.time(), identity=current, seen=seen), out)
+        print("Observation started", current)
+        return
+    base = json.loads(args.baseline.read_text())
+    validator = runpy.run_path(str(ROOT / "scripts/k8s/metrics.py"))
+
+    require(validator["CLUSTER"] == LAB, "Unexpected approval context")
+
+    def review(state, objects):
+        return review_one(base, state, objects, args.csr, validator["validate_serving"])
+
+    obj, digest = review(current, items)
+    meta = obj["metadata"]
+    print("Reviewed", args.csr, meta["uid"], meta["resourceVersion"], current, "SHA256", digest)
+    if args.approve_reviewed is None:
+        return
+    require(args.approve_reviewed == digest, "Review changed")
+    obj, again = review(identity(args.node), check.get("csr")["items"])
+    require(again == digest, "CSR changed before approval")
+    validator["approve_reviewed"](obj)
+    print("Approved", args.csr)
 
 
 def dns():
@@ -214,11 +358,35 @@ def health():
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--node", choices=sorted(NODES))
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--csr")
+    parser.add_argument("--approve-reviewed")
     parser.add_argument("--approve-serving", nargs="+", metavar="CSR_NAME")
     parser.add_argument("--wait", type=int, default=0, help="Retry budget in seconds")
+    for option in ("--node", "--snapshot", "--baseline", "--csr", "--approve-reviewed"):
+        if sum(arg.split("=", 1)[0] == option for arg in sys.argv[1:]) > 1:
+            parser.error("Repeated " + option)
     args = parser.parse_args()
     require(not sys.flags.optimize, "Do not use python -O")
+    if any(
+        v is not None
+        for v in (args.node, args.snapshot, args.baseline, args.csr, args.approve_reviewed)
+    ):
+        snapshot = (
+            args.snapshot
+            and not args.baseline
+            and args.csr is None
+            and args.approve_reviewed is None
+        )
+        selection = args.baseline and args.csr and not args.snapshot
+        if not args.node or args.approve_serving or args.wait or not (snapshot or selection):
+            parser.error(
+                "Use --node with --snapshot FILE or --baseline FILE --csr NAME [--approve-reviewed SHA256]"
+            )
+        return selective(args)
     if args.wait < 0:
         parser.error("--wait must be nonnegative")
     end = time.monotonic() + args.wait
