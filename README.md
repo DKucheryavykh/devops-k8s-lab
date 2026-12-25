@@ -445,15 +445,114 @@ inotify, чем проверенные 512, проверьте логи kube-pro
 локальные туннели и отправляет три GET / за проход. Бюджет повторов включает
 preflight. Внешний timeout ограничивает и последнюю попытку.
 
-Если появились Pending, выполните `kubectl --context kind-devops-lab-v2 get csr`.
-Для каждого имени проверьте describe csr и декодированный запрос
-(`kubectl get csr "$name" -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -verify -text`).
-Сверьте kubelet-serving, system:node, имя и IP узла в Docker и Kubernetes.
-Только после проверки всей группы выполните
-`timeout -k 10 540 python3 -Bu monitoring/scripts/recover.py --wait 360 --approve-serving CSR_NAME`,
-заменив CSR_NAME списком проверенных имён через пробел. Нужны cryptography
-и PyYAML. При изменении группы проверьте её заново. Не пересоздавайте
-кластер и PVC для устранения ошибок старта.
+При Pending обычная проверка останавливается до health. Сначала изучите
+`kubectl --context kind-devops-lab-v2 get csr`. Нужны cryptography и PyYAML
+(версии Linux amd64 для тестов в requirements-ci.txt). Старый режим
+`--approve-serving` требует проверки всей группы, может записать несколько
+одобрений и не подходит для выборочного восстановления. При накопленных
+запросах не запускайте его или scripts/k8s/metrics.py напрямую.
+
+#### Один устаревший serving SAN в devops-lab-v2
+
+Работайте с доверенного хоста, в одном закрытом сеансе без параллельных
+операторов одобрения. Проверьте время хоста и API, контекст, endpoint,
+TLS и доступ к Docker. Сверьте Node UID, имя, ID контейнера, InternalIP,
+label кластера и IP сети kind с инвентарём. Все три узла должны быть Ready.
+Проверьте, что сертификат на 10250 имеет тот же отпечаток, что и локальный
+serving-сертификат узла. Не доверяйте произвольному Docker context, общей
+учётной записи kubelet или неизвестному CA.
+
+Сначала дождитесь штатной повторной попытки без перезапуска. В двух
+терминалах наблюдайте за `kubectl --context kind-devops-lab-v2 get csr -w`
+и `docker exec devops-lab-v2-worker journalctl -fu kubelet -o short-iso-precise`.
+Для каждого окна наблюдения создавайте новый файл до появления запроса.
+Файл доверенный, не редактировать и не брать из чужих каталогов.
+
+```bash
+export KUBECONFIG="$HOME/.kube/devops-lab-v2.yaml"
+node=devops-lab-v2-worker
+umask 077
+work=$(mktemp -d)
+python3 -Bu monitoring/scripts/recover.py --node "$node" --snapshot "$work/before.json"
+```
+
+Снимок сохраняет только локальные данные проверки и имена с UID всех CSR.
+Окно 180 секунд ограничивает риск работы с уже брошенным запросом. При
+истечении окна без события подготовьте новое до следующей попытки.
+Запрос в ту же секунду, что и снимок, может быть отклонён из-за точности
+часов. Не менять время в файле. Не выбирать самый новый из старых CSR.
+
+После единственного нового события kubelet-serving этого узла задайте
+`csr` равным точному имени из watch. Диагностика без записи в кластер:
+
+```bash
+kubectl --context kind-devops-lab-v2 describe csr "$csr"
+kubectl --context kind-devops-lab-v2 get csr "$csr" -o jsonpath='{.spec.request}' |
+  base64 -d | openssl req -noout -verify -text
+python3 -Bu monitoring/scripts/recover.py --node "$node" --baseline "$work/before.json" --csr "$csr"
+```
+
+Сверьте события с журналом именно работающего kubelet, включая InvocationID,
+отсутствие таймаута, смены процесса, конкурирующего запроса или выдачи.
+Проверьте подпись, requester и CN system:node:<имя>, группу и O system:nodes,
+signer kubernetes.io/kubelet-serving, единственные DNS и IP в SAN и назначения
+digital signature и server auth. Отдельно подтвердите привязку к клиенту.
+Скрипт сопоставляет [идентификатор X.509 от API](https://github.com/kubernetes/kubernetes/blob/master/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go)
+в spec.extra.authentication.kubernetes.io/credential-id с X509SHA256 от DER
+публичного kubelet-client-current.pem доверенного контейнера. Закрытый ключ
+не извлекается. Это удостоверяет учётные данные отправителя при доверии
+к API и исключительном владении клиентским ключом. Подпись PKCS#10 сама
+по себе не доказывает, что процесс продолжает удерживать serving-ключ.
+При отсутствии атрибута, локального сертификата, корреляции событий,
+при подозрении на утечку или любой неоднозначности остановитесь.
+
+Только после отдельного разрешения на запись и ручной сверки сохраните
+полный SHA256 из Reviewed в переменную `review`. Не вычисляйте его повторно
+для обхода ошибки. Следующая команда выполняет одно одобрение:
+
+```bash
+python3 -Bu monitoring/scripts/recover.py --node "$node" --baseline "$work/before.json" \
+  --csr "$csr" --approve-reviewed "$review"
+```
+
+Снимок, UID, resourceVersion и содержимое CSR связаны хешем. Проверка
+запрашивает данные повторно перед PUT /approval. При конфликте или потере
+ответа повторно не отправлять. Прочитайте состояние CSR и узла. Операции
+чтения Node, списка CSR и PUT одного CSR не образуют общую транзакцию.
+Старые запросы и запросы других узлов остаются без изменений.
+
+После выдачи сравните SPKI CSR, выданного сертификата и действующего
+сертификата kubelet. Проверьте цепочку CA, IP SAN и живой TLS через
+`openssl s_client -connect "$ip:10250" -verify_ip "$ip" -verify_return_error -CAfile "$ca"`
+из доверенной сети с проверенными IP и CA. Через API Prometheus проверьте
+29/29 UP без lastError и два последовательных обновления lastScrape каждой
+цели. Проверьте Ready 3/3 узлов и реплик, HPA, Argo CD Synced/Healthy,
+Prune off, HTTP 200 через 127.0.0.1:18081 с Host app.lab.test и отсутствие
+посторонних изменений UID, spec и PVC. Обычный recover.py продолжит
+останавливаться при других Pending. Не одобрять их ради PASS.
+
+#### Если kubelet перестал повторять запросы
+
+Перезапуск не входит в скрипт. Только после отдельного согласования окна
+обслуживания для worker и подтверждения отсутствия активного запроса.
+Возможны краткая потеря Ready, метрик и управления Pod, а при длительной
+остановке — вытеснения. Сохраните снимок узлов, workload, PDB, PVC, CSR,
+отпечатков и InvocationID. При деградации других узлов, приложения, PDB
+или API остановитесь. Оставьте watch и журнал включёнными.
+
+1. Ещё раз сверить ID контейнера и адрес. Только для указанного worker
+   однократно выполнить `docker exec devops-lab-v2-worker systemctl restart kubelet`.
+2. Проверить `docker exec devops-lab-v2-worker systemctl is-active kubelet`,
+   новый InvocationID через `systemctl show -p InvocationID --value kubelet`
+   внутри контейнера и `kubectl --context kind-devops-lab-v2 wait --for=condition=Ready node/devops-lab-v2-worker --timeout=60s`.
+   Убедиться в возобновлении renewal Lease узла и прежних UID, IP, клиентском
+   сертификате и ID контейнера.
+3. Снимок до restart недействителен. Начать новое окно после стабилизации.
+   Если первый запрос уже появился, пропустить его и наблюдать за следующей
+   штатной попыткой. При таймауте Ready, повторном restart, пропуске событий,
+   неожиданной смене идентичности или отсутствии новой попытки за 20 минут
+   остановиться и сохранить журнал. Не перезапускать повторно, не удалять
+   CSR, ключи, PVC и не пересоздавать кластер.
 
 [Разбор инцидента](docs/audit/stage-4-recovery.md) и
 [итоговая сверка Grafana и HPA](docs/audit/stage-4-final.md).

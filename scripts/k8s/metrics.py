@@ -25,6 +25,56 @@ def kubectl(*args, data=None):
     )
 
 
+def validate_serving(spec, addresses):
+    expected = set(addresses)
+    csr = x509.load_pem_x509_csr(base64.b64decode(spec["request"]))
+    name = spec["username"].removeprefix("system:node:")
+    sans = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    if not (
+        csr.is_signature_valid
+        and name in expected
+        and spec["username"] == "system:node:" + name
+        and "system:nodes" in spec["groups"]
+        and csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        == [x509.NameAttribute(NameOID.COMMON_NAME, spec["username"])]
+        and csr.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+        == [x509.NameAttribute(NameOID.ORGANIZATION_NAME, "system:nodes")]
+        and set(sans.get_values_for_type(x509.IPAddress)) == addresses[name]
+        and all(
+            isinstance(a, x509.IPAddress) or (isinstance(a, x509.DNSName) and a.value == name)
+            for a in sans
+        )
+        and "server auth" in spec["usages"]
+        and set(spec["usages"]) <= {"server auth", "key encipherment", "digital signature"}
+    ):
+        raise RuntimeError("Unexpected serving CSR for " + name)
+    return csr
+
+
+def approve_reviewed(obj):
+    name = obj["metadata"]["name"]
+    # PUT preserves the validated UID and resourceVersion on conflicts.
+    obj["status"] = {
+        "conditions": [
+            {
+                "type": "Approved",
+                "status": "True",
+                "reason": "LabReview",
+                "message": "Reviewed kind serving CSR",
+            }
+        ]
+    }
+    path = "/apis/certificates.k8s.io/v1/certificatesigningrequests/"
+    kubectl(
+        "replace",
+        "--raw",
+        path + name + "/approval",
+        "-f",
+        "-",
+        data=json.dumps(obj).encode(),
+    )
+
+
 def approve_serving(reviewed=None, docker_ips=None):
     nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
     expected = {CLUSTER + suffix for suffix in ("-control-plane", "-worker", "-worker2")}
@@ -51,27 +101,7 @@ def approve_serving(reviewed=None, docker_ips=None):
             or spec["signerName"] != "kubernetes.io/kubelet-serving"
         ):
             continue
-        csr = x509.load_pem_x509_csr(base64.b64decode(spec["request"]))
-        name = spec["username"].removeprefix("system:node:")
-        sans = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        if not (
-            csr.is_signature_valid
-            and name in expected
-            and spec["username"] == "system:node:" + name
-            and "system:nodes" in spec["groups"]
-            and csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-            == [x509.NameAttribute(NameOID.COMMON_NAME, spec["username"])]
-            and csr.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
-            == [x509.NameAttribute(NameOID.ORGANIZATION_NAME, "system:nodes")]
-            and set(sans.get_values_for_type(x509.IPAddress)) == addresses[name]
-            and all(
-                isinstance(a, x509.IPAddress) or (isinstance(a, x509.DNSName) and a.value == name)
-                for a in sans
-            )
-            and "server auth" in spec["usages"]
-            and set(spec["usages"]) <= {"server auth", "key encipherment", "digital signature"}
-        ):
-            raise RuntimeError("Unexpected serving CSR for " + name)
+        validate_serving(spec, addresses)
         batch.append(obj)
     if (
         reviewed is not None
@@ -83,26 +113,7 @@ def approve_serving(reviewed=None, docker_ips=None):
         if reviewed is None:
             kubectl("certificate", "approve", name)
         else:
-            # PUT preserves the validated UID and resourceVersion on conflicts.
-            obj["status"] = {
-                "conditions": [
-                    {
-                        "type": "Approved",
-                        "status": "True",
-                        "reason": "LabReview",
-                        "message": "Reviewed kind serving CSR",
-                    }
-                ]
-            }
-            path = "/apis/certificates.k8s.io/v1/certificatesigningrequests/"
-            kubectl(
-                "replace",
-                "--raw",
-                path + name + "/approval",
-                "-f",
-                "-",
-                data=json.dumps(obj).encode(),
-            )
+            approve_reviewed(obj)
         print("Approved", name)
 
 
